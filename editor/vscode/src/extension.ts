@@ -547,18 +547,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   status.text = "Agda";
   context.subscriptions.push(status, { dispose: () => versionFileWatchers.forEach((w) => w.dispose()) });
   let wasAgda = false;
+  let panelShownWhenLeft = true;
   const followEditor = async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.viewColumn === undefined) return;
     const active = isAgda(editor.document);
     const entering = active && !wasAgda;
+    const leaving = !active && wasAgda;
     wasAgda = active;
     const panelWasVisible = view?.visible ?? false;
+    if (leaving) panelShownWhenLeft = panelWasVisible;
     await vscode.commands.executeCommand("setContext", "agda-lsp.active", active);
     if (active) status?.show();
     else status?.hide();
     if (!config().get<boolean>("panel.followEditor", true)) return;
-    if (entering && !panelWasVisible) view?.show(false);
+    if (entering && panelShownWhenLeft && !panelWasVisible) view?.show(false);
     else if (!active && panelWasVisible) await vscode.commands.executeCommand("workbench.action.closeAuxiliaryBar");
   };
   void followEditor();

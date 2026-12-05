@@ -209,10 +209,11 @@ normalisation is asked for. A key binding can pass another one to a command:
   for the commands.
 - `agda-lsp.decorations.hidden`: kinds of decorations not to show.
 - `agda-lsp.keybindings`: the Emacs mode's key chords.
-- `agda-lsp.panel.followEditor`: show the goals panel when you move to an Agda
-  editor from another editor, even if the secondary side bar shows something
-  else, and close the side bar when you move from an Agda editor to another
-  while the panel is showing (on by default).
+- `agda-lsp.panel.followEditor`: close the secondary side bar when you move
+  from an Agda editor to another while the goals panel is showing, and show the
+  panel again when you return to an Agda editor; a view you chose in the side
+  bar instead of the panel is kept. The first Agda editor always shows the
+  panel (on by default).
 
 ## Limitations
 

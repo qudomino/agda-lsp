@@ -212,7 +212,7 @@
         "agda-lsp.panel.followEditor": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Show the goals panel when you move to an Agda editor from another editor, and close the secondary side bar when you move from an Agda editor to another while the panel is showing."
+          "markdownDescription": "Close the secondary side bar when you move from an Agda editor to another while the goals panel is showing, and show the panel again when you return to an Agda editor; a view you chose in the side bar instead of the panel is kept. The first Agda editor always shows the panel."
         },
         "agda-lsp.keybindings": {
           "type": "boolean",

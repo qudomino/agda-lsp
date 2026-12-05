@@ -9,9 +9,8 @@ panel. See `docs/DESIGN.md` for how it works.
 - Checking while you type (debounced, cancelled by newer edits), of the
   editor's text rather than the saved file. As in the Emacs mode, a check
   after an edit reuses Agda's results for the declarations before it. Typing inside a hole does not
-  check again, and when the file has an error elsewhere the goals of the
-  last successful check stay usable, as do its names for hover, definition
-  and references where the failed check did not reach.
+  check again, and when the file has an error, what the last successful
+  check found stays usable.
 - Diagnostics: errors, warnings and unsolved metas, with Agda's name for
   each as its code.
 - Semantic highlighting from Agda's own highlighting, with modifiers for
@@ -29,8 +28,7 @@ panel. See `docs/DESIGN.md` for how it works.
 - Go to definition, references and highlights of a name, document and
   workspace symbols, folding, rename, completion of keywords, names in
   scope, qualified names, local variables, and module names after
-  `import`, from the directories Agda searches (the libraries and their
-  dependencies).
+  `import`.
 - The project: **Agda: Check project** checks the modules of the current
   file's project (the include directories of its `.agda-lib`, or its project
   root) that are not open, as importing them would: a module whose interface
@@ -48,13 +46,9 @@ panel. See `docs/DESIGN.md` for how it works.
   modules it is checking), the goal under the cursor with its context, all
   goals, errors and warnings, and the output of the last command, rendered
   as Agda prints them, in the theme's colours, with names that link to
-  their definition and show their type on hover. The places of errors, and
-  the places Agda prints (`File.agda:17.21-22`), are links to them. Agda's
-  list of all goals and errors is not shown after a command that edits the
-  text, since the panel's own goals and errors are updated by the next
-  check; asked for directly, it is shown until the document is next checked.
-- Names in hovers link to their definition, and each module in a qualified
-  name, in hovers and in the panel, to the start of its file.
+  their definition and show their type on hover. Errors, and the locations
+  Agda prints, link to their place in the file.
+- Names in hovers link to their definition.
 
 ## Building
 

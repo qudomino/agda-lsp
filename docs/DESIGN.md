@@ -85,17 +85,9 @@ two texts. A start and an end of a range move differently at an insertion
 point, since inserted text comes after what ends there and before what starts
 there. The goals result says when it describes an older text.
 
-When a check fails, its snapshot is completed by the last successful one,
-moved onto the failed check's text: the goals, the outline, the variables,
-and, for each token the failed check left without a definition site, the
-site and kind of the successful check's token at the same place, plus that
-check's tokens where the failed check found none. Agda's commands then run
-in the state of the successful check, whose text may be older than the
-document's, as it also is after typing inside a hole, which is not checked
-again; the ranges Agda's state gives (a case split's clause) are therefore
-moved onto the current text before they are edited.
-Rename refuses in a document with errors, whose uses of a name are not all
-known.
+When a check fails, its snapshot takes what the failed check did not reach
+from the last successful one, moved onto the current text. Ranges taken
+from Agda's state are moved onto the current text before they are edited.
 
 - **Text**: the checked text, for converting Agda's positions (1-based code
   point offsets) to LSP positions (0-based, UTF-16 code units). Agda sources
@@ -126,8 +118,7 @@ known.
   unsolved goals and metas.
 - **Scope**: the names in scope at the top level of the module, for
   completion.
-- **Include directories**: the directories Agda searches for modules
-  (`optAbsoluteIncludePaths`), for completing module names after `import`.
+- **Include directories**: where Agda looks for modules, for completion.
 - **Symbols**: the module's definitions, nested by submodule.
 
 ## LSP features
@@ -140,7 +131,7 @@ known.
 | References | tokens with the same definition site, in all open documents' snapshots and the project's other modules (below) |
 | Hover | name: kind and type; hole: goal and context |
 | Document symbols | snapshot symbols |
-| Completion | keywords and names in scope; after `import`, the modules and directories under the include directories |
+| Completion | keywords, names in scope, and module names after `import` |
 | Code actions at a goal | give, refine, introduce, case split, auto, solve, elaborate and give |
 | `agda.run` command | every command of Agda's Emacs mode (below) |
 | `agda/goals` request | goals of a document and the goal under the cursor, for the panel |
@@ -311,23 +302,12 @@ otherwise the command offers to create one with the version in use.
 - Starts the server for the workspace's Agda (above).
 - Goals panel: a webview in the side bar listing the document's goals, with
   the type and context of the goal under the cursor, a normalise toggle, and
-  click to jump to a goal, an error, or a place Agda prints in its output
-  (`file:line.column-column`, columns counted in code points). Agda aligns a
+  click to jump to a goal, an error, or a location Agda prints. Agda aligns a
   context, and the names of module contents and search results, by padding
   names with spaces, which assumes every character is one column wide; the
   server sends these rows as table cells instead, and the panel lays them out
-  as a grid. Commands that edit the text (give, refine, case split, …) also
-  make Agda display its list of all goals and errors (`AllGoalsWarnings`);
-  the panel does not show that list, since the check after the edit updates
-  the panel's own goals and errors. When the list is asked for directly
-  (show goals), the panel shows it until the document is next checked, after
-  which it would describe an older text.
-- Hovers: rendered from `agda/hover`, with each name that has a definition
-  site as a command link (`agda-lsp.openDefinition`) to its definition. In
-  a qualified name, here and in the panel, each prefix that names a module
-  Agda has loaded (`Data.Nat` in `Data.Nat.ℕ`) links to the start of that
-  module's file; a prefix that is only a directory, or a module alias given
-  by `as`, has no file and is not linked.
+  as a grid.
+- Hovers: rendered from `agda/hover`, with names linked to their definitions.
 - Commands: all of the above, with the Emacs mode's key chords in Agda files
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an

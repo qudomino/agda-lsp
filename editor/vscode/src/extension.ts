@@ -469,7 +469,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   context.subscriptions.push(status, { dispose: () => versionFileWatchers.forEach((w) => w.dispose()) });
   let wasAgda = false;
   const followEditor = async () => {
-    const active = isAgda(vscode.window.activeTextEditor?.document);
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.viewColumn === undefined) return;
+    const active = isAgda(editor.document);
     const entering = active && !wasAgda;
     wasAgda = active;
     const panelWasVisible = view?.visible ?? false;

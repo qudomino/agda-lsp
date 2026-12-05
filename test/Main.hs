@@ -35,7 +35,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -108,6 +108,12 @@ tests root =
         diags <- waitForDiagnostics
         text <- documentContents doc
         liftIO $ assertBool ("error at nope: " <> show diags) (any (\d -> d ^. L.range . L.start == positionOf "nope" text) diags)
+    , testCase "a warning in an imported module is reported only in that module" $ session root do
+        (_, importerDiags) <- openChecked "Importer.agda"
+        (_, warnDiags) <- openChecked "Warn.agda"
+        liftIO do
+          assertEqual "importer" [] importerDiags
+          assertBool (show warnDiags) (any ((== Just DiagnosticSeverity_Warning) . (^. L.severity)) warnDiags)
     , testCase "hover shows the type and kind of a name from another module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

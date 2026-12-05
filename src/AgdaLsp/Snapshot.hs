@@ -40,7 +40,7 @@ import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Int (Int32)
@@ -134,7 +134,7 @@ takeSnapshot file version text result goalTypes = do
         let n = interactionId ii
         Just (Goal n from to (fromMaybe "" (lookup n goalTypes)))
     warnings <- getAllWarnings AllWarnings
-    diags <- mapM (warningDiag file) (filter (not . isGoalWarning) (Set.toList warnings))
+    diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
     let scope = scopeEntries (iInsideScope (crInterface result))
     symbols <- documentSymbols file (indexText text) own
     pure
@@ -158,7 +158,7 @@ failedSnapshot file version text err previous = do
   tokens <- highlighting modules <$> useTC stSyntaxInfo
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
-  diags <- mapM (warningDiag file) (filter (not . isGoalWarning) (Set.toList warnings))
+  diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
   let errDiag = Diag (offsetsIn file (P.getRange err)) SevError (withPlace file (P.getRange err) msg)
   pure
     Snapshot
@@ -203,10 +203,10 @@ withPlace file r msg = case (offsetsIn file r, fileOf r) of
   (Nothing, Just other) | other /= file -> T.pack other <> ":\n" <> msg
   _ -> msg
 
-isGoalWarning :: TCWarning -> Bool
-isGoalWarning w = case tcWarning w of
-  UnsolvedInteractionMetas {} -> True
-  _ -> False
+shownIn :: FilePath -> TCWarning -> Bool
+shownIn file w = case tcWarning w of
+  UnsolvedInteractionMetas {} -> False
+  _ -> isJust (offsetsIn file (tcWarningRange w))
 
 warningDiag :: FilePath -> TCWarning -> TCM Diag
 warningDiag file w = do

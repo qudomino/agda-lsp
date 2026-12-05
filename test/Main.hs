@@ -806,6 +806,28 @@ tests root =
         _ <- recheck
         after <- documentContents doc
         liftIO $ assertBool (T.unpack after) ("use = id′ ℕ zero" `T.isInfixOf` after)
+    , testCase "solve lets Agda decide where a solution needs parentheses" $ session root do
+        liftIO . TIO.writeFile (root </> "SolveParen.agda") . T.unlines $
+          [ "module SolveParen where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , ""
+          , "id′ : (A : Set) → A → A"
+          , "id′ A x = x"
+          , ""
+          , "u : Nat → Nat"
+          , "u = id′ {! !} suc"
+          , ""
+          , "h : {! !}"
+          , "h = suc"
+          ]
+        (doc, _) <- openChecked "SolveParen.agda"
+        _ <- run doc (Position 0 0) "solveAll" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO do
+          assertBool (T.unpack after) ("u = id′ (Nat → Nat) suc\n" `T.isInfixOf` after)
+          assertBool (T.unpack after) ("h : Nat → Nat\n" `T.isInfixOf` after)
     , testCase "solve in one goal" $ session root do
         (doc, _) <- openChecked "Solve.agda"
         text <- documentContents doc

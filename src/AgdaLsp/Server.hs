@@ -5,7 +5,9 @@
 
 module AgdaLsp.Server (run) where
 
-import Agda.Interaction.Base (CommandState (..), ComputeMode (..), Interaction' (..), Rewrite (..))
+import Agda.Interaction.Base (CommandState (..), ComputeMode (..), Interaction' (..), Rewrite (..), UseForce (..))
+import Agda.Syntax.Common.Pretty (prettyShow)
+import Control.Applicative ((<|>))
 import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
@@ -1000,6 +1002,13 @@ clauseOffsets file = \case
   IPClause {ipcClause = c} -> offsetsIn file (P.fuseRange (A.clauseLHS c) (A.clauseRHS c))
   IPNoClause -> Nothing
 
+-- | The solutions of solve and auto, which are given to their goals as
+--   the Emacs mode does, so that Agda decides on parentheses.
+solutions :: [Response] -> [(Int, T.Text)]
+solutions rs =
+  [(n, T.pack (prettyShow e)) | Resp_SolveAll sols <- rs, (InteractionId n, e) <- sols]
+    <> [(n, T.pack str) | Resp_Mimer (InteractionId n) (Just str) <- rs]
+
 differsFromDisk :: FilePath -> T.Text -> IO Bool
 differsFromDisk file text = do
   disk <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
@@ -1007,7 +1016,7 @@ differsFromDisk file text = do
     Right bytes | Right t <- TE.decodeUtf8' bytes -> agdaText t /= text
     _ -> True
 
-data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int))
+data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int)) (M.Map Int T.Text)
 
 runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp J.Value
 runCommand srv uri pos r = do
@@ -1046,18 +1055,22 @@ runCommand srv uri pos r = do
                         pure (Just (ipRange ip), clauseOffsets file (ipClause ip))
                       Nothing -> pure (Nothing, Nothing)
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
-                      Left msg -> pure (Ran (Left msg) [] [] Nothing)
+                      Left msg -> pure (Ran (Left msg) [] [] Nothing M.empty)
                       Right cmd -> do
                         ran <- isolated (runInteractionCommand file cmd)
                         rs <- takeResponses (srvSession srv)
                         encoded <- encodeDisplayed rs
-                        pure (Ran (if ran then Right () else Left "the document is not loaded") rs encoded clause)
+                        given <- forM (solutions rs) \(n, e) -> do
+                          ip <- lift (lookupInteractionPoint (InteractionId n))
+                          _ <- runInteractionCommand file (Cmd_give WithoutForce (InteractionId n) (ipRange ip) (T.unpack e))
+                          takeResponses (srvSession srv)
+                        pure (Ran (if ran then Right () else Left "the document is not loaded") (rs <> concat given) encoded clause (M.fromList (solutions rs)))
                   case outcome of
                     Left e -> failure ("the command was aborted or failed: " <> T.pack (displayException e))
-                    Right (Ran (Left msg) _ _ _) -> failure msg
-                    Right (Ran (Right ()) responses encoded clause) -> do
+                    Right (Ran (Left msg) _ _ _ _) -> failure msg
+                    Right (Ran (Right ()) responses encoded clause solved) -> do
                       let goalOffsets n = (\g -> (goalFrom g, goalTo g)) <$> lookupGoal s n
-                          sent n = if Just n == (goalId <$> goal) then Just input else Nothing
+                          sent n = M.lookup n solved <|> if Just n == (goalId <$> goal) then Just input else Nothing
                           clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
                           edits = editsOf ti goalOffsets clauseOf sent responses
                       unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)

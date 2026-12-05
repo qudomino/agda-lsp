@@ -140,8 +140,9 @@ holeContents t =
     Nothing -> ""
 
 editsOf :: TextIndex -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe T.Text) -> [Response] -> [Edit]
-editsOf ti goalOffsets clauseOffsets sent = concatMap edit
+editsOf ti goalOffsets clauseOffsets sent responses = concatMap edit responses
   where
+    given = [n | Resp_GiveAction (InteractionId n) _ <- responses]
     edit = \case
       Resp_GiveAction (InteractionId n) result
         | Just (from, to) <- goalOffsets n ->
@@ -154,9 +155,11 @@ editsOf ti goalOffsets clauseOffsets sent = concatMap edit
                     Give_NoParen -> inside
                 ]
       Resp_SolveAll sols ->
-        [Edit from to (parenthesise (T.pack (prettyShow e))) | (InteractionId n, e) <- sols, Just (from, to) <- [goalOffsets n]]
+        [Edit from to (parenthesise (T.pack (prettyShow e))) | (InteractionId n, e) <- sols, n `notElem` given, Just (from, to) <- [goalOffsets n]]
       Resp_Mimer (InteractionId n) (Just str)
-        | Just (from, to) <- goalOffsets n -> [Edit from to (parenthesise (T.pack str))]
+        | n `notElem` given
+        , Just (from, to) <- goalOffsets n ->
+            [Edit from to (parenthesise (T.pack str))]
       Resp_MakeCase (InteractionId n) variant clauses
         | Just (from, to) <- clauseOffsets n -> [replaceClause variant from to (map T.pack clauses)]
       _ -> []

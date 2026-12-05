@@ -156,6 +156,14 @@ loaded interface, by the interface's full hash.
   error that stopped them, for their files.
 - **References** add the uses in those modules to those in the open
   documents.
+- **Rename** of a name that is not local takes the name as written at its
+  definition, and edits every token whose definition site is the name's and
+  whose text is the name, or ends with it after a dot (a qualified name or a
+  projection); a token with that site but other text is another name for it,
+  given by `renaming`, and is left. It refuses operators, a new name that is
+  not one identifier for Agda's lexer, names defined outside the project, a
+  defining module with unsaved changes, and any module that has errors,
+  whose uses are therefore unknown.
 
 ## Agda's commands
 

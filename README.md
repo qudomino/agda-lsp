@@ -26,14 +26,15 @@ panel. See `docs/DESIGN.md` for how it works.
   opening the import of a module that exports it, among the modules Agda
   has loaded since the server started.
 - Go to definition, references and highlights of a name, document and
-  workspace symbols, folding, rename of local names, completion of keywords,
-  names in scope, qualified names and local variables.
+  workspace symbols, folding, rename, completion of keywords, names in
+  scope, qualified names and local variables.
 - The project: **Agda: Check project** checks the modules of the current
   file's project (the include directories of its `.agda-lib`, or its project
   root) that are not open, as importing them would: a module whose interface
   and imports are up to date is read from its interface, and the others are
   checked. Their errors and warnings appear in Problems. References include
-  the uses in those modules.
+  the uses in those modules, and renaming a name defined in the project
+  edits its uses in all of them, after bringing them up to date the same way.
 - Every command of Agda's Emacs mode, run by Agda's own implementation: give,
   refine, introduce, elaborate and give, case split, auto, solve, helper
   function, goal type and context (with inferred or checked type), infer,
@@ -214,8 +215,10 @@ normalisation is asked for. A key binding can pass another one to a command:
 - An open document is checked with its unsaved text, but the modules it
   imports are read from disk: save a module for the modules importing it to
   see its changes. Changes made on disk by other programs are picked up too.
-- Rename covers the documents that are open, and refuses names that other
-  modules could use.
+- Rename refuses operators, names defined outside the project, and names
+  whose uses in some module are unknown because it has errors. Uses through
+  another name given by `renaming` are kept, and a clash of the new name
+  with one already in scope shows up as Agda's error after the rename.
 - References in the modules that are not open come from importing them; a
   module with errors contributes none until it is fixed.
 - The first hover on a variable bound by a lambda or let checks the file

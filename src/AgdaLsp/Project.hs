@@ -1,7 +1,9 @@
 -- | The modules of a project that are not open: their uses of names, by
 --   definition site, and their problems, as importing them finds them.
-module AgdaLsp.Project (Indexed (..), Closed (..), sourceFiles, closedModule) where
+module AgdaLsp.Project (Indexed (..), Closed (..), sourceFiles, closedModule, isPlainName) where
 
+import Agda.Syntax.Parser (parse, runPMIO, tokensParser)
+import Agda.Syntax.Parser.Tokens (Token (TokEOF, TokId))
 import Agda.TypeChecking.Monad
 import Agda.Utils.Hash (Hash)
 import AgdaLsp.Agda.Compat (sourceExtensions)
@@ -16,10 +18,12 @@ import Control.Monad (forM)
 import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
+import Data.Char (isSpace)
 import Data.IntMap.Strict qualified as IM
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import GHC.Generics (Generic)
 import System.Directory (canonicalizePath, doesDirectoryExist, listDirectory)
@@ -82,3 +86,17 @@ closedModule session args cache file = do
           let ti = indexText text
           warnings <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList (miWarnings mi)))
           pure (hash, Indexed ti (highlighting modules (iHighlighting iface)) warnings)
+
+-- | Whether the text is one name without dots or underscores, as Agda lexes it.
+isPlainName :: T.Text -> IO Bool
+isPlainName name
+  | T.null name || T.any (\c -> c == '_' || c == '.' || isSpace c) name = pure False
+  | otherwise = do
+      (lexed, _) <- runPMIO (parse tokensParser (T.unpack name))
+      pure case lexed of
+        Right (tokens, _) | [TokId _] <- filter (not . isEOF) tokens -> True
+        _ -> False
+  where
+    isEOF = \case
+      TokEOF _ -> True
+      _ -> False

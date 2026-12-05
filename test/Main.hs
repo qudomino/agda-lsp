@@ -466,6 +466,30 @@ tests root =
           text <- documentContents doc
           refs <- getReferences doc (positionOf "thing :" text) False
           liftIO $ assertEqual "files" ["UsesThing.agda", "UsesThing.agda"] (sort [takeFileName f | l <- refs, Just f <- [uriToFilePath (l ^. L.uri)]])
+    , testCase "renaming a name defined in the project edits its uses in every module, but not other names for it" $ do
+        dir <- smallProject root "renamed"
+        session root do
+          doc <- openDoc ("renamed" </> "Thing.agda") agda
+          _ <- waitForDiagnostics
+          text <- documentContents doc
+          r <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf "thing :" text) "item")
+          edit <- either (fail . show) pure (r ^. L.result)
+          let changes = case edit of
+                InL (WorkspaceEdit _ (Just docs) _) -> [(takeFileName f, e ^. L.range . L.start, e ^. L.newText) | InL d <- docs, Just f <- [uriToFilePath (d ^. L.textDocument . L.uri)], InL e <- d ^. L.edits]
+                _ -> []
+          usesThing <- liftIO (TIO.readFile (dir </> "UsesThing.agda"))
+          usesAlias <- liftIO (TIO.readFile (dir </> "UsesAlias.agda"))
+          liftIO $ assertEqual "edits"
+            (sort [("Thing.agda", positionOf "thing :" text, "item"), ("UsesThing.agda", positionOf "thing\n" usesThing, "item"), ("UsesThing.agda", Position 9 7, "item"), ("UsesAlias.agda", positionOf "thing to" usesAlias, "item")])
+            (sort changes)
+    , testCase "renaming refuses a name defined outside the project" $ do
+        _ <- smallProject root "outside"
+        session root do
+          doc <- openDoc ("outside" </> "Thing.agda") agda
+          _ <- waitForDiagnostics
+          text <- documentContents doc
+          r <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf "Set" text) "Other")
+          liftIO $ assertBool (show (r ^. L.result)) (either (const True) (const False) (r ^. L.result))
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))
@@ -854,16 +878,16 @@ tests root =
         folds <- request SMethod_TextDocumentFoldingRange (FoldingRangeParams Nothing Nothing doc)
         let spans = either (const []) (\case InL fs -> [(f ^. L.startLine, f ^. L.endLine) | f <- fs]; _ -> []) (folds ^. L.result)
         liftIO $ assertEqual "folds" [(2, 4), (12, 16), (14, 16)] spans
-    , testCase "rename changes a bound variable and refuses a top-level name" $ session root do
+    , testCase "rename changes a bound variable and refuses an operator" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc
         _ <- rename doc (positionOf "m + n)" text) "k"
         after <- documentContents doc
-        refused <- request SMethod_TextDocumentPrepareRename (PrepareRenameParams doc (positionOf "_+_ :" text) Nothing)
+        refused <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf "_+_ :" text) "plus")
         liftIO do
           assertBool (T.unpack after) ("suc k + n = suc (k + n)" `T.isInfixOf` after)
-          assertBool (show (refused ^. L.result)) ("Left" `isPrefixOf` show (refused ^. L.result))
-    , testCase "rename is offered exactly for names other modules cannot use" $ session root do
+          assertBool (show (refused ^. L.result)) ("renaming operators is not supported" `isInfixOf` show (refused ^. L.result))
+    , testCase "rename is offered for every name defined in a source file" $ session root do
         liftIO . TIO.writeFile (root </> "Renames.agda") . T.unlines $
           [ "module Renames where"
           , ""
@@ -895,11 +919,11 @@ tests root =
         local <- offered "helper : D"
         top <- offered "f : D"
         liftIO do
-          assertEqual "constructor" False constructor
-          assertEqual "definition in a named module" False inner
+          assertEqual "constructor" True constructor
+          assertEqual "definition in a named module" True inner
           assertEqual "private definition" True private
           assertEqual "where definition" True local
-          assertEqual "top-level definition" False top
+          assertEqual "top-level definition" True top
     , testCase "typing inside a hole moves the goals without checking again" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

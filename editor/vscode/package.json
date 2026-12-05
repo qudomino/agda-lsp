@@ -663,7 +663,8 @@
         {
           "type": "webview",
           "id": "agda-lsp.goals",
-          "name": "Goals"
+          "name": "Goals",
+          "when": "agda-lsp.active"
         }
       ]
     },

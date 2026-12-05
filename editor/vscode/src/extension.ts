@@ -432,7 +432,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   status.command = "agda-lsp.chooseAgda";
   status.text = "Agda";
   context.subscriptions.push(status);
-  const showStatus = () => (isAgda(vscode.window.activeTextEditor?.document) ? status?.show() : status?.hide());
+  const showStatus = () => {
+    const active = isAgda(vscode.window.activeTextEditor?.document);
+    void vscode.commands.executeCommand("setContext", "agda-lsp.active", active);
+    if (active) status?.show();
+    else status?.hide();
+  };
   showStatus();
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(showStatus));
 

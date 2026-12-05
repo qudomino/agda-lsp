@@ -274,7 +274,7 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "The Agda version or commit of the server to start (`agda-lsp-ID` next to `agda-lsp.server.path` or in `~/.local/bin`). With `agda-lsp.agda` set, it replaces the commit that executable reports, which is wrong when Agda was rebuilt without recompiling its version module; the data directory still comes from `agda-lsp.agda`."
+          "markdownDescription": "The Agda version or commit of the server to start (`agda-lsp-ID` next to `agda-lsp.server.path` or in `~/.local/bin`). With `agda-lsp.agda` set in the same place (both in the user settings, say), it replaces the commit that executable reports, which is wrong when Agda was rebuilt without recompiling its version module, and the data directory still comes from `agda-lsp.agda`. Set in a more specific place than `agda-lsp.agda`, such as a workspace, it chooses the server on its own, with the server's own data directory."
         },
         "agda-lsp.sourceDirectory": {
           "type": "string",

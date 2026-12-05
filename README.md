@@ -87,7 +87,10 @@ server should match: the extension starts `agda-lsp-COMMIT` for the commit
 that `agda --version` reports and gives it that Agda's data directory
 (`agda --print-agda-data-dir`), so both read and write the same interface
 files. If that executable reports the wrong commit, set
-`agda-lsp.agdaVersion` to the right one. The status bar shows the version
+`agda-lsp.agdaVersion` to the right one, in the same settings as
+`agda-lsp.agda`; an `agda-lsp.agdaVersion` set in a more specific place (a
+workspace over the user settings) chooses a server on its own, which then
+uses its own data directory. The status bar shows the version
 in use; **Agda: Choose Agda version** switches it, and offers to build a
 missing server when `agda-lsp.sourceDirectory` names this repository.
 

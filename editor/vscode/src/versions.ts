@@ -105,6 +105,16 @@ function serverFor(serverPath: string, id: string): string | undefined {
   return installedServers(serverPath).find((s) => s.id === id)?.path;
 }
 
+/**
+ * The agda executable whose Agda the server should match. agdaVersion corrects
+ * the commit that agda reports when both are set in the same place; set in a
+ * more specific place (a workspace over the user's settings), it chooses a
+ * server on its own, and that agda's data directory belongs to another Agda.
+ */
+export function matchedAgda(s: { agdaVersion: string; versionScope: number; agda: string; agdaScope: number }): string {
+  return s.agdaVersion && s.versionScope > s.agdaScope ? "" : s.agda;
+}
+
 export async function resolve(settings: Settings): Promise<Resolution> {
   const env = { ...settings.env };
   if (settings.versionFile) {

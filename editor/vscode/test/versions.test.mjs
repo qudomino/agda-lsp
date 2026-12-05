@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-const { findVersionFile, idOf, resolve } = createRequire(import.meta.url)("../out/versions.js");
+const { findVersionFile, idOf, matchedAgda, resolve } = createRequire(import.meta.url)("../out/versions.js");
 
 assert.equal(idOf("2.9.0-a0fa0bc"), "a0fa0bc");
 assert.equal(idOf("2.9.0"), "2.9.0");
@@ -66,4 +66,7 @@ const unbuilt = await resolve({ ...base, agdaVersion: "7654321", versionFile });
 assert.deepEqual(unbuilt, { kind: "missing", id: "7654321", label: "7654321" });
 
 fs.rmSync(dir, { recursive: true });
+assert.equal(matchedAgda({ agdaVersion: "bb9e13d", versionScope: 1, agda: "/a/agda-2.9", agdaScope: 1 }), "/a/agda-2.9", "agdaVersion beside agda corrects its commit");
+assert.equal(matchedAgda({ agdaVersion: "2.9.0", versionScope: 2, agda: "/a/agda-2.9", agdaScope: 1 }), "", "a workspace's agdaVersion does not take the user's agda");
+assert.equal(matchedAgda({ agdaVersion: "", versionScope: 0, agda: "/a/agda-2.9", agdaScope: 1 }), "/a/agda-2.9", "agda alone is used");
 console.log("versions: passed");

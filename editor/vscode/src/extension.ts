@@ -10,7 +10,7 @@ import { shortenGoalType } from "./inlayHints";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
-import { ancestors, findVersionFile, idOf, installedServers, resolve, Server, Settings, versionFileName } from "./versions";
+import { ancestors, findVersionFile, idOf, installedServers, matchedAgda, resolve, Server, Settings, versionFileName } from "./versions";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
@@ -69,11 +69,20 @@ function setInWorkspace(key: string): boolean {
   return Boolean(inspected?.workspaceValue || inspected?.workspaceFolderValue);
 }
 
+function specificity(key: string): number {
+  const inspected = config().inspect<string>(key);
+  if (inspected?.workspaceFolderValue !== undefined) return 3;
+  if (inspected?.workspaceValue !== undefined) return 2;
+  if (inspected?.globalValue !== undefined) return 1;
+  return 0;
+}
+
 function settings(): Settings {
+  const agdaVersion = config().get<string>("agdaVersion", "");
   const configured = {
     serverPath: config().get<string>("server.path", "agda-lsp"),
-    agdaVersion: config().get<string>("agdaVersion", ""),
-    agda: config().get<string>("agda", ""),
+    agdaVersion,
+    agda: matchedAgda({ agdaVersion, versionScope: specificity("agdaVersion"), agda: config().get<string>("agda", ""), agdaScope: specificity("agda") }),
     env: config().get<Record<string, string>>("server.env", {}),
   };
   if (setInWorkspace("agda") || setInWorkspace("agdaVersion")) return configured;
@@ -165,7 +174,10 @@ async function chooseAgda(): Promise<void> {
       description: s.path,
       action: async () => {
         if (current?.versionFile) fs.writeFileSync(current.versionFile, `${s.id}\n`);
-        else await config().update("agdaVersion", s.id, target);
+        else {
+          await config().update("agdaVersion", s.id, target);
+          await config().update("agda", "", target);
+        }
       },
     })),
     { label: "Default", description: config().get<string>("server.path", "agda-lsp"), action: () => set("", "") },

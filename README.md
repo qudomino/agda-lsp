@@ -61,15 +61,21 @@ printf '#!/bin/sh\nexec agda-lsp --agda "$@"\n' > ~/.local/bin/agda && chmod +x 
 ### Several Agda versions
 
 A server links one Agda, and only that Agda's interface files are
-compatible with it. To build one for another Agda, give its commit:
+compatible with it. The default is the 2.9.0 release. To build one for
+another Agda, give a release version (2.8.0 is supported) or a commit:
 
 ```sh
+scripts/install.sh --agda 2.8.0       # installs ~/.local/bin/agda-lsp-2.8.0
 scripts/install.sh --agda bb9e13d     # installs ~/.local/bin/agda-lsp-bb9e13d
-scripts/test.sh --agda bb9e13d        # runs the tests against it
+scripts/test.sh --agda 2.8.0          # runs the tests against it
 ```
 
-The commit is checked out under `~/.cache/agda-lsp/agda-COMMIT` and built
-there. Differences in Agda's API between versions are in
+A release is built from Hackage; a release's server is also installed
+under the short commit of its git tag (`agda-lsp-3d04bac` for 2.8.0), so
+that an `agda` built from the tagged source, which reports that commit,
+finds it. A commit is checked out under `~/.cache/agda-lsp/agda-COMMIT`
+and built there. With Agda 2.8, printed terms carry no definition sites,
+so names in the panel and in hovers are not coloured by kind or linked. Differences in Agda's API between versions are in
 `AgdaLsp.Agda.Compat`, with one implementation per version in `compat/`,
 selected by a cabal flag that `compat/agda-COMMIT.project` sets.
 

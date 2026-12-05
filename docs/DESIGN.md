@@ -181,14 +181,27 @@ package version (2.9.0 for the release and the commits before it) names the
 One source tree builds against several Agdas. Where Agda's API differs, the
 code goes through `AgdaLsp.Agda.Compat`, which has one implementation per API
 under `compat/` (`compat/2.9.0` for the release, `compat/2.9-dev` for the
-development commits `a0fa0bc` and `bb9e13d`), chosen by the cabal flag
-`agda-2-9-dev`. The differences so far: where back ends and the module-to-file
-map are stored (session state or `TCState`), where `AbstractName` and
-`KindOfName` are defined, the arguments of `Resp_HighlightingInfo`, the result
-of `prettyInfoError`, whether `prettyNormalForm` and `prettyInferredType` are
-exported, and `theCurrentFilePath`.
+development commits `a0fa0bc` and `bb9e13d`, `compat/2.8` for the 2.8.0
+release), chosen by the cabal flags `agda-2-9-dev` and `agda-2-8`. The
+differences so far: where back ends and the module-to-file map are stored
+(session state or `TCState`), where `AbstractName` and `KindOfName` are
+defined, the arguments of `Resp_HighlightingInfo` and `Cmd_constraints`, the
+results of `prettyInfoError` and of the goals display, whether
+`prettyNormalForm` and `prettyInferredType` are exported,
+`theCurrentFilePath`, the text of running messages (a document tree or a
+string), the reference holding the type-checking state (strict or not),
+`parseFile`'s flag for Markdown-only Agda blocks, the name of
+`warningNameToString`, whether setting the scope recomputes its inverse
+maps, and the `URL` aspect. Agda's documents are the `pretty` package's
+annotated documents in every version, so the coloured segments of the panel
+and hovers are rendered with it directly (`renderDecoratedM`, in the style
+of Agda's `render`). Agda 2.8 prints names without definition sites, so
+there they are neither coloured by kind nor linked.
 
-`scripts/project.sh COMMIT` writes `cabal.project.COMMIT`: the main project
+`scripts/project.sh VERSION` writes `cabal.project.VERSION`, the main project
+with `compat/agda-VERSION.project`, which sets the flag and the Agda version
+from Hackage; `scripts/install.sh` also installs a release's server under its
+git tag's short commit. `scripts/project.sh COMMIT` writes `cabal.project.COMMIT`: the main project
 plus a checkout of the commit under `~/.cache/agda-lsp/agda-COMMIT` as a
 local package, plus `compat/agda-COMMIT.project`, which sets the flag. The
 checkout is a git repository because Agda takes the commit it reports

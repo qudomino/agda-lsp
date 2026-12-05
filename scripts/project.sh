@@ -2,11 +2,22 @@
 set -eu
 cd "$(dirname "$0")/.."
 agda=${1:-}
-release=$(sed -n 's/^ *Agda ==\([0-9.]*\),*$/\1/p' agda-lsp.cabal)
+release=$(sed -n 's/^ *build-depends: *Agda ==\([0-9.]*\)$/\1/p' agda-lsp.cabal | tail -n 1)
 if [ -z "$agda" ] || [ "$agda" = "$release" ]; then
   echo "cabal.project dist-newstyle $release"
   exit 0
 fi
+case "$agda" in
+  [0-9]*.[0-9]*)
+    if [ ! -f "compat/agda-$agda.project" ]; then
+      echo "agda-lsp does not support Agda $agda: there is no compat/agda-$agda.project" >&2
+      exit 2
+    fi
+    project="cabal.project.$agda"
+    { cat cabal.project; echo; cat "compat/agda-$agda.project"; } > "$project"
+    echo "$project dist-$agda $agda"
+    exit 0 ;;
+esac
 case "$agda" in
   *[!0-9a-f]* | ?????? | ????? | ???? | ??? | ?? | ?)
     echo "an Agda version is $release or a commit of github.com/agda/agda (at least seven hexadecimal digits)" >&2

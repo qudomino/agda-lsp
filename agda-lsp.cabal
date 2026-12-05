@@ -25,13 +25,23 @@ flag agda-2-9-dev
   default:     False
   manual:      True
 
+flag agda-2-8
+  description: Build against Agda 2.8.
+  default:     False
+  manual:      True
+
 library
   import:           shared
   hs-source-dirs:   src
-  if flag(agda-2-9-dev)
+  if flag(agda-2-8)
+    hs-source-dirs: compat/2.8
+    build-depends:  Agda ==2.8.0
+  elif flag(agda-2-9-dev)
     hs-source-dirs: compat/2.9-dev
+    build-depends:  Agda ==2.9.0
   else
     hs-source-dirs: compat/2.9.0
+    build-depends:  Agda ==2.9.0
   exposed-modules:
     AgdaLsp.Agda.Compat
     AgdaLsp.Agda.Session
@@ -45,7 +55,6 @@ library
     AgdaLsp.Text
   build-depends:
     base >=4.18 && <5,
-    Agda ==2.9.0,
     aeson,
     async,
     bytestring,

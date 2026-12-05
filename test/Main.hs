@@ -6,11 +6,12 @@ module Main (main) where
 import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
 import AgdaLsp.Keywords (keywordCandidates, lexedKeywords)
+import Agda.Version qualified as Agda
 import Control.Lens ((^.), (^..), (^?))
 import Language.Haskell.TH qualified as TH
 import Control.Applicative.Combinators (manyTill, skipManyTill)
 import Control.Concurrent (threadDelay)
-import Control.Monad (filterM, forM_)
+import Control.Monad (filterM, forM_, when)
 import Data.Time (diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.=))
@@ -48,6 +49,11 @@ main = do
   forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
+
+-- | Agda 2.8 prints names without their definition sites, so its printed
+--   terms cannot be coloured by kind or linked.
+printedNamesHaveSites :: Bool
+printedNamesHaveSites = Agda.version >= "2.9"
 
 allKeywords :: [AT.Keyword]
 allKeywords =
@@ -188,7 +194,7 @@ tests root =
         r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "plus-zero :" text])
         hover <- either (fail . show) pure (r ^. L.result)
         let segs = hover ^.. key "parts" . values . key "code" . values
-        liftIO $ assertBool (rendered hover) (any (\s -> s ^? key "text" . _String == Just "ℕ" && s ^? key "type" . _String == Just "type") segs)
+        liftIO $ assertBool (rendered hover) (any (\s -> s ^? key "text" . _String == Just "ℕ" && (not printedNamesHaveSites || s ^? key "type" . _String == Just "type")) segs)
     , testCase "hover colours the modules of qualified names as modules" $ session root do
         (doc, _) <- openChecked "Qualified.agda"
         text <- documentContents doc
@@ -198,7 +204,7 @@ tests root =
             seg t ty = any (\x -> x ^? key "text" . _String == Just t && x ^? key "type" . _String == Just ty) segs
         liftIO do
           assertBool (rendered hover) (seg "Qualified" "namespace" && seg "double" "function")
-          assertBool (rendered hover) (seg "N" "namespace" && seg "ℕ" "type")
+          assertBool (rendered hover) (seg "N" "namespace" && (not printedNamesHaveSites || seg "ℕ" "type"))
     , testCase "hover names the kind of a keyword, a pragma and a symbol" $ session root do
         (doc, _) <- openChecked "Qualified.agda"
         text <- documentContents doc
@@ -507,7 +513,7 @@ tests root =
     , testCase "unsaved text leaves the module's interface file as it was" $ session root do
         liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
         (doc, _) <- openChecked "Iface.agda"
-        let ifile = root </> "_build" </> "2.9.0" </> "agda" </> "Iface.agdai"
+        let ifile = root </> "_build" </> Agda.version </> "agda" </> "Iface.agdai"
         before <- liftIO (BS.readFile ifile)
         changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = suc zero\n"))]
         _ <- waitForDiagnostics
@@ -948,7 +954,7 @@ tests root =
           assertBool (show searched) ("double" `isInfixOf` rendered searched)
           assertBool (show constraints) ("Constraints" `isInfixOf` rendered constraints)
           assertBool (show metas) ("AllGoalsWarnings" `isInfixOf` rendered metas)
-          assertBool (show version) ("2.9.0" `isInfixOf` rendered version)
+          assertBool (show version) (Agda.version `isInfixOf` rendered version)
           assertBool (show implicit) (not ("Failure" `isInfixOf` rendered implicit))
     , testCase "solve fills a goal determined by unification, in all goals and in one" $ session root do
         (doc, _) <- openChecked "Solve.agda"
@@ -1015,8 +1021,9 @@ tests root =
             typed = [s | s <- segs, s ^? key "text" . _String == Just "ℕ"]
         liftIO do
           assertBool (rendered out) (not (null typed))
-          assertBool (show typed) (all (\s -> s ^? key "type" . _String == Just "type") typed)
-          assertBool (show typed) (all (\s -> maybe False ("Nat.agda" `T.isSuffixOf`) (s ^? key "definition" . key "file" . _String)) typed)
+          when printedNamesHaveSites do
+            assertBool (show typed) (all (\s -> s ^? key "type" . _String == Just "type") typed)
+            assertBool (show typed) (all (\s -> maybe False ("Nat.agda" `T.isSuffixOf`) (s ^? key "definition" . key "file" . _String)) typed)
     , testCase "the context of a goal is a table of names and types" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc
@@ -1064,7 +1071,7 @@ tests root =
         (doc, _) <- openChecked "Nat.agda"
         _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
         out <- run doc (Position 0 0) "version" []
-        liftIO $ assertBool (rendered out) ("2.9.0" `isInfixOf` rendered out)
+        liftIO $ assertBool (rendered out) (Agda.version `isInfixOf` rendered out)
     , testCase "a goal command outside a hole says so" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         out <- run doc (Position 0 0) "give" []

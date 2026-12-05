@@ -1,0 +1,4 @@
+package agda-lsp
+  flags: +agda-2-8
+
+constraints: Agda ==2.8.0

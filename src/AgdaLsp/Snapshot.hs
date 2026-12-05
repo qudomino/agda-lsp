@@ -97,6 +97,7 @@ data Goal = Goal
   , goalTo :: Int
   , goalType :: T.Text
   , goalContext' :: [(T.Text, T.Text)]
+  , goalSites :: [(Int, T.Text)]
   }
 
 data Severity = SevError | SevWarning | SevInfo
@@ -135,7 +136,7 @@ data Snapshot = Snapshot
   , snapModuleFiles :: M.Map T.Text FilePath
   , snapImports :: Set.Set FilePath
   , snapClauses :: [(Int, Int, [(T.Text, T.Text)])]
-  , snapModuleParams :: [(T.Text, T.Text)]
+  , snapBound :: M.Map Int T.Text
   , snapLastGood :: Bool
   , snapRendered :: M.Map T.Text [J.Value]
   , snapExported :: Maybe (Set.Set (T.Text, Int))
@@ -157,6 +158,7 @@ remapSnapshot move version text s =
     , snapDiagnostics = [d {diagRange = r} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
     , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
+    , snapBound = M.fromList [(a, ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
     }
   where
     range = moveRange move
@@ -182,38 +184,13 @@ editInsideGoal version text s = do
     then Just (remapSnapshot move version text s)
     else Nothing
 
+-- | The type of a bound variable, from the binding sites of the clauses'
+--   pattern variables, of the variables in goals' contexts, and of module
+--   parameters.
 boundType :: Snapshot -> Token -> Maybe T.Text
-boundType s t =
-  let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
-      at = maybe (tokFrom t) dsPos (tokDef t)
-      fromClauses =
-        [ ty
-        | (from, to, vars) <- sortOn (\(f, e, _) -> e - f) (snapClauses s)
-        , from <= at
-        , at <= to
-        , Just ty <- [lookup name (reverse vars)]
-        ]
-      fromGoals =
-        [ ty
-        | g <- snapGoals s
-        , goalFrom g >= at
-        , sameDeclaration at (goalFrom g)
-        , Just ty <- [lookup name (reverse (goalContext' g))]
-        ]
-      sameDeclaration a b = not (any startsDeclaration [l | l <- [lineOf a + 1 .. lineOf b]])
-      lineOf off = case offsetToPosition (snapText s) off of Position l _ -> fromIntegral l
-      startsDeclaration l = case T.uncons (lineText (snapText s) l) of
-        Just (c, _) -> c /= ' ' && c /= '\t' && c /= '-'
-        Nothing -> False
-      header = T.stripStart (lineText (snapText s) (lineOf at))
-      fromModules =
-        [ ty
-        | any (`T.isPrefixOf` header) ["module ", "record ", "private module "]
-        , Just ty <- [lookup name (snapModuleParams s)]
-        ]
-   in case fromClauses <> fromGoals <> fromModules of
-        ty : _ -> Just ty
-        [] -> Nothing
+boundType s t = case tokDef t of
+  Just site | dsFile site == Just (snapFile s) -> M.lookup (dsPos site) (snapBound s)
+  _ -> Nothing
 
 goalAt :: Snapshot -> Int -> Maybe Goal
 goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, goalFrom g <= off, off <= goalTo g] of
@@ -243,16 +220,15 @@ takeSnapshot file version text result goalTypes = do
       renamed <- renamedNames record inside [(d, sliceOffsets ti (tokFrom t) (tokTo t)) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found)]
       syms <- documentSymbols file ti (iModuleName iface) own
       cls <- clauseVariables record file ti tokens own
-      params <- fmap concat . forM (M.elems (iSignature iface ^. sigSections)) $ \sec ->
-        telescopeVariables record (telToList (_secTelescope sec)) `catchError` \_ -> pure []
+      params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
       pure (found <> renamed, syms, (cls, params))
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
-      ctx <- goalContext record ii
+      ctx <- goalContext record file ii
       pure do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
-        Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) ctx)
+        Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
     warnings <- getAllWarnings AllWarnings
     diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))
@@ -273,8 +249,8 @@ takeSnapshot file version text result goalTypes = do
         , snapSymbols = symbols
         , snapModuleFiles = modules
         , snapImports = imports
-        , snapClauses = clauses
-        , snapModuleParams = moduleParams
+        , snapClauses = [(from, to, vars) | (from, to, vars, _) <- clauses]
+        , snapBound = M.fromList (moduleParams <> concat [sites | (_, _, _, sites) <- clauses] <> concatMap goalSites goals)
         , snapLastGood = False
         , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
@@ -308,27 +284,39 @@ type Record = Doc -> TCM T.Text
 plainly :: Record
 plainly = pure . T.pack . render
 
-clauseVariables :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)])]
+-- | Each clause's extent and variables, with the types of the pattern
+--   variables bound in its left-hand side by their binding sites.
+clauseVariables :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)], [(Int, T.Text)])]
 clauseVariables record file ti tokens defs =
-  fmap concat . forM defs $ \(q, d) -> case (theDef d, offsetsIn file (A.nameBindingSite (A.qnameName q))) of
-    (Function {funClauses = cls}, Just (site, _)) -> do
-      let starts = [lineStart (tokFrom t) | t <- IM.elems tokens, fmap dsPos (tokDef t) == Just site, not (tokHere t), tokFrom t > site, onLeft t]
-      if length starts /= length cls
-        then pure []
-        else forM (zip3 cls starts (map Just (drop 1 starts) <> [Nothing])) \(cl, from, next) -> do
+  fmap concat . forM defs $ \(_, d) -> case theDef d of
+    Function {funClauses = cls} -> fmap catMaybes . forM cls $ \cl ->
+      case (offsetsIn file (clauseFullRange cl), offsetsIn file (clauseLHSRange cl)) of
+        (Just (from, to), Just (lhsFrom, lhsTo)) -> do
           vars <- telescopeVariables record (telToList (clauseTel cl)) `catchError` \_ -> pure []
-          pure (from, maybe (endOfClause from) (subtract 1) next, vars)
+          let bound = [t | t <- IM.elems (snd (IM.split (lhsFrom - 1) tokens)), tokTo t <= lhsTo, tokHere t, isBound t]
+              sites = [(tokFrom t, ty) | t <- bound, Just ty <- [lookup (sliceOffsets ti (tokFrom t) (tokTo t)) (reverse vars)]]
+          pure (Just (from, to, vars, sites))
+        _ -> pure Nothing
     _ -> pure []
-  where
-    text = indexedText ti
-    lineStart off = off - T.length (T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off))
-    onLeft t = "=" `notElem` T.words (sliceOffsets ti (lineStart (tokFrom t)) (tokFrom t))
-    indentation off = T.length (T.takeWhile (== ' ') (T.drop (off - 1) text))
-    endOfClause from =
-      let rest = T.lines (T.drop (from - 1) text)
-          firstLen = maybe 0 T.length (listToMaybe rest)
-          body = takeWhile (\l -> T.null (T.strip l) || T.length (T.takeWhile (== ' ') l) > indentation from) (drop 1 rest)
-       in from + firstLen + sum (map ((+ 1) . T.length) body)
+
+-- | The types of module parameters by their binding sites: the bound
+--   variables between a module's name and the @where@ ending its header.
+moduleParameters :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.ModuleName, Section)] -> TCM [(Int, T.Text)]
+moduleParameters record file ti tokens sections =
+  fmap concat . forM sections $ \(m, sec) -> case A.mnameToList m of
+    [] -> pure []
+    names -> case offsetsIn file (A.nameBindingSite (last names)) of
+      Nothing -> pure []
+      Just (_, nameEnd) -> do
+        vars <- telescopeVariables record (telToList (_secTelescope sec)) `catchError` \_ -> pure []
+        let after = IM.elems (snd (IM.split (nameEnd - 1) tokens))
+            header = takeWhile (\t -> not (tokAspect t == Just Asp.Keyword && sliceOffsets ti (tokFrom t) (tokTo t) == "where")) after
+        pure [(tokFrom t, ty) | t <- header, tokHere t, isBound t, Just ty <- [lookup (sliceOffsets ti (tokFrom t) (tokTo t)) (reverse vars)]]
+
+isBound :: Token -> Bool
+isBound t = case tokAspect t of
+  Just (Asp.Name (Just Asp.Bound) _) -> True
+  _ -> False
 
 telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
 telescopeVariables record = \case
@@ -339,13 +327,16 @@ telescopeVariables record = \case
     later <- addContext dom (telescopeVariables record rest)
     pure ((T.pack x, ty) : later)
 
-goalContext :: Record -> InteractionId -> TCM [(T.Text, T.Text)]
-goalContext record ii =
+-- | A goal's context: each variable's name and type, and its binding site
+--   when it is in this file.
+goalContext :: Record -> FilePath -> InteractionId -> TCM [(T.Text, T.Text, Maybe Int)]
+goalContext record file ii =
   ( do
       entries <- B.getResponseContext Simplified ii
       forM entries \e -> do
         ty <- withInteractionId ii (prettyATop (unArg (respType e)))
-        (T.pack (prettyShow (respReifName e)),) <$> record ty
+        let site = fst <$> offsetsIn file (P.getRange (respOrigName e))
+        (T.pack (prettyShow (respReifName e)),,site) <$> record ty
   )
     `catchError` \_ -> pure []
 
@@ -411,7 +402,7 @@ failedSnapshot file version text err shown previous = do
       , snapModuleFiles = modules
       , snapImports = maybe Set.empty snapImports previous
       , snapClauses = []
-      , snapModuleParams = maybe [] snapModuleParams previous
+      , snapBound = maybe M.empty snapBound previous
       , snapLastGood = False
       , snapRendered = maybe M.empty snapRendered previous
       , snapExported = snapExported =<< previous

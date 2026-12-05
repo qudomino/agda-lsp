@@ -443,6 +443,43 @@ tests root =
         _ <- skipManyTill anyMessage (responseForId SMethod_TextDocumentHover rid)
         t1 <- liftIO getCurrentTime
         liftIO $ assertBool ("the hover was answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 1)
+    , testCase "hover tells apart variables of the same name by where they are bound" $ session root do
+        liftIO . TIO.writeFile (root </> "Bound.agda") . T.unlines $
+          [ "module Bound where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , "open import Agda.Builtin.Bool"
+          , "open import Agda.Builtin.Sigma"
+          , ""
+          , "g : Σ (Nat → Nat) (λ _ → Bool → Bool)"
+          , "g = (λ x → x) , (λ x → {! !})"
+          , ""
+          , "module M (A : Nat) where"
+          , "  a : Nat"
+          , "  a = A"
+          , ""
+          , "module N (A : Bool) where"
+          , "  b : Bool"
+          , "  b = A"
+          , ""
+          , "h : Nat → Nat"
+          , "h zero = zero"
+          , "h (suc n) ="
+          , "  h n"
+          ]
+        (doc, _) <- openChecked "Bound.agda"
+        let typeAt l c = hoverText <$> getHover doc (Position l c)
+        first <- typeAt 7 7
+        second <- typeAt 7 19
+        inM <- typeAt 9 10
+        inN <- typeAt 13 10
+        n <- typeAt 19 7
+        liftIO do
+          assertBool (show first) ("x : Nat" `T.isInfixOf` first)
+          assertBool (show second) ("x : Bool" `T.isInfixOf` second)
+          assertBool (show inM) ("A : Nat" `T.isInfixOf` inM)
+          assertBool (show inN) ("A : Bool" `T.isInfixOf` inN)
+          assertBool (show n) ("n : Nat" `T.isInfixOf` n)
     , testCase "hover shows the type of a module parameter" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

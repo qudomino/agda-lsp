@@ -71,6 +71,15 @@ from the latest snapshot without waiting for the worker.
   refer to, the binding site, kind and rendered type.
 - **Goals**: every interaction point: range, rendered type, and context
   (names and types), both as written and normalised.
+- **Variables**: the types of bound variables by their binding sites: pattern
+  variables from each clause's telescope, matched to the variables bound in
+  its left-hand side (`clauseLHSRange`); module parameters from each
+  section's telescope, matched to the variables bound in the module's header;
+  and the variables in goals' contexts, whose names carry their binding
+  sites. A variable bound by a lambda outside any goal gets its type from
+  checking the file again with a hole at one of its uses (a probe, run as a
+  cancellable job). Each clause's extent (`clauseFullRange`) and variables
+  are kept for completion.
 - **Diagnostics**: the error (if the check failed), the warnings, and the
   unsolved goals and metas.
 - **Scope**: the names in scope at the top level of the module, for

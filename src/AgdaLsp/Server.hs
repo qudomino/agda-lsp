@@ -646,7 +646,11 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
                 ip <- lookupInteractionPoint ii
                 pure [ii | Just (from, _) <- [offsetsIn' file (ipRange ip)], from == tokFrom u]
               case hits of
-                ii : _ -> lookup name . reverse <$> goalContext plainly ii
+                ii : _ -> do
+                  ctx <- goalContext plainly file ii
+                  pure case [ty | (_, ty, Just at) <- ctx, at == dsPos site] of
+                    ty : _ -> Just ty
+                    [] -> lookup name (reverse [(x, ty) | (x, ty, _) <- ctx])
                 [] -> pure Nothing
         case found of
           Nothing -> pure Nothing

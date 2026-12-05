@@ -74,9 +74,55 @@ from the latest snapshot without waiting for the worker.
 | Hover | name: kind and type; hole: goal and context |
 | Document symbols | snapshot symbols |
 | Completion | keywords and names in scope |
-| Code actions at a goal | give, refine, case split, auto: run as Agda's interaction commands in the worker, with the document's saved state; the edits come from Agda's `Resp_GiveAction` and `Resp_MakeCase` |
+| Code actions at a goal | give, refine, introduce, case split, auto, solve, elaborate and give |
+| `agda.run` command | every command of Agda's Emacs mode (below) |
 | `agda/goals` request | goals of a document and the goal under the cursor, for the panel |
+| `agda/goal` request | type and context of the goal under the cursor, for the panel |
+| `agda/abort` request | cancels the running check or command |
 | `agda/checked` notification | sent after each check, so the panel can refresh |
+| `agda/display` notification | what a command displays, as Agda's JSON interaction mode encodes it |
+
+## Agda's commands
+
+Every command of Agda's Emacs mode runs through Agda's own implementation
+(`Agda.Interaction.InteractionTop.runInteraction`) with the document's saved
+state, so its behaviour is Agda's. The server only supplies the goal, its range
+and the text in the hole, and turns the responses into edits
+(`Resp_GiveAction`, `Resp_MakeCase` for functions and extended lambdas,
+`Resp_SolveAll`, `Resp_Mimer`) and displays (everything else, encoded with
+`Agda.Interaction.JSONTop`).
+
+| Emacs mode | Command | Interaction |
+|---|---|---|
+| `C-c C-l` | load | check now |
+| `C-c C-?` | metas | `Cmd_metas` |
+| `C-c C-=` | constraints | `Cmd_constraints` |
+| `C-c C-s` | solveAll / solveOne | `Cmd_solveAll`, `Cmd_solveOne` |
+| `C-c C-a` | autoAll / autoOne | `Cmd_autoAll`, `Cmd_autoOne` |
+| `C-c C-d` | infer / inferToplevel | `Cmd_infer`, `Cmd_infer_toplevel` |
+| `C-c C-n` | compute / computeToplevel | `Cmd_compute`, `Cmd_compute_toplevel` |
+| `C-c C-o` | moduleContents / moduleContentsToplevel | `Cmd_show_module_contents`, `…_toplevel` |
+| `C-c C-z` | searchAbout | `Cmd_search_about_toplevel` |
+| `C-c C-w` | whyInScope / whyInScopeToplevel | `Cmd_why_in_scope`, `…_toplevel` |
+| `C-c C-x C-c` | compile | `Cmd_compile` |
+| `C-c C-x C-h` | toggleImplicit, showImplicit | `ToggleImplicitArgs`, `ShowImplicitArgs` |
+| `C-c C-x C-i` | toggleIrrelevant, showIrrelevant | `ToggleIrrelevantArgs`, `ShowIrrelevantArgs` |
+| `C-c C-x C-a` | abort | cancels the job |
+| `C-c C-SPC` | give | `Cmd_give` |
+| `C-c C-r` | refine, refineOrIntro, intro | `Cmd_refine`, `Cmd_refine_or_intro`, `Cmd_intro` |
+| `C-c C-m` | elaborateGive | `Cmd_elaborate_give` |
+| `C-c C-c` | makeCase | `Cmd_make_case` |
+| `C-c C-h` | helperFunction | `Cmd_helper_function` |
+| `C-c C-t` | goalType | `Cmd_goal_type` |
+| `C-c C-e` | context | `Cmd_context` |
+| `C-c C-,` | goalTypeContext | `Cmd_goal_type_context` |
+| `C-c C-.` | goalTypeContextInfer | `Cmd_goal_type_context_infer` |
+| `C-c C-;` | goalTypeContextCheck | `Cmd_goal_type_context_check` |
+| `C-c C-f`, `C-c C-b` | next and previous goal | in the extension |
+
+Commands that take a normalisation (Emacs: `C-u` prefixes) take a `rewrite`
+argument (`AsIs`, `Instantiated`, `HeadNormal`, `Simplified`, `Normalised`);
+`compute` takes a `computeMode`.
 
 ## VS Code extension
 
@@ -84,8 +130,11 @@ from the latest snapshot without waiting for the worker.
 - Goals panel: a webview in the side bar listing the document's goals, with
   the type and context of the goal under the cursor, a normalise toggle, and
   click to jump to a goal.
-- Commands: give, refine, case split, auto (code actions at the cursor), next
-  and previous goal, restart.
+- Commands: all of the above, with the Emacs mode's key chords in Agda files
+  (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
+  form (infer, compute, …) use the goal under the cursor, or else ask for an
+  expression. Goal commands that need an expression ask for one when the hole
+  is empty.
 - A minimal TextMate grammar for comments, strings and pragmas; everything else
   is coloured by semantic tokens.
 

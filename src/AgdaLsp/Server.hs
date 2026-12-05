@@ -19,7 +19,7 @@ import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), getInterac
 import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
-import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
+import AgdaLsp.Render (Block (..), blockDocs, displayDoc, goalDocs, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
@@ -300,12 +300,16 @@ handlers srv =
                 outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
-                  encodeDisplayed (srvSites srv) =<< takeResponses (srvSession srv)
-                let info = case outcome :: Maybe (Either SomeException [J.Value]) of
-                      Just (Right (v : _)) -> Just v
+                  rs <- takeResponses (srvSession srv)
+                  (,) <$> encodeDisplayed (srvSites srv) rs <*> goalSegments (srvSites srv) rs
+                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int [J.Value])) of
+                      Just (Right (v : _, _)) -> Just v
                       _ -> Nothing
+                    rendered = case outcome of
+                      Just (Right (_, m)) -> m
+                      _ -> M.empty
                     types = M.fromList (maybe [] goalTypesOf info)
-                    retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types} | g <- snapGoals s]}
+                    retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types, goalRendered = M.findWithDefault (goalRendered g) (goalId g) rendered} | g <- snapGoals s]}
                 respond (Right (goalsResult (Just retyped) info pos state))
               _ -> do
                 info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
@@ -523,17 +527,27 @@ checkText session sites args file version text previous = inDocument session fil
     Right result -> do
       _ <- takeResponses session
       _ <- runInteractionCommand file (Cmd_metas Simplified)
-      encoded <- encodeDisplayed sites =<< takeResponses session
+      rs <- takeResponses session
+      encoded <- encodeDisplayed sites rs
+      rendered <- goalSegments sites rs
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
           goalTypes = goalTypesOf info
-      snap <- takeSnapshot sites file version text result goalTypes
+      snap <- takeSnapshot sites file version text result goalTypes rendered
       pure (snap, info)
     Left err -> do
       shown <- takeHighlighting session
       snap <- lift (failedSnapshot file version text err shown previous)
       pure (snap, J.Null)
+
+-- | The goals of a goal list, each printed as Agda prints it there.
+goalSegments :: SiteIndex -> [Response] -> CommandM (M.Map Int [J.Value])
+goalSegments sites rs = lift do
+  modules <- moduleFiles
+  docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> goalDocs i `catchError` \_ -> pure []
+  kinds <- siteKinds sites (map snd docs) `catchError` \_ -> pure M.empty
+  pure (M.fromList [(n, segmentsJSON modules kinds d) | (n, d) <- docs])
 
 encodeDisplayed :: SiteIndex -> [Response] -> CommandM [J.Value]
 encodeDisplayed sites rs = lift do
@@ -1175,7 +1189,7 @@ goalsResult found info pos (checking, outdated) = case found of
   Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking, "outdated" .= outdated]
   Just s ->
     J.object
-      [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= goalType g] | g <- snapGoals s]
+      [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= goalType g, "segments" .= goalRendered g] | g <- snapGoals s]
       , "current" .= (goalId <$> (pos >>= goalAt s . positionToOffset (snapText s)))
       , "loaded" .= snapLoaded s
       , "checking" .= checking

@@ -112,6 +112,7 @@ data Goal = Goal
   , goalFrom :: Int
   , goalTo :: Int
   , goalType :: T.Text
+  , goalRendered :: [J.Value]
   , goalContext' :: [(T.Text, T.Text)]
   , goalSites :: [(Int, T.Text)]
   }
@@ -238,8 +239,8 @@ goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, 
   g : _ -> Just g
   [] -> Nothing
 
-takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> [(Int, T.Text)] -> CommandM Snapshot
-takeSnapshot index file version text result goalTypes = do
+takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> [(Int, T.Text)] -> M.Map Int [J.Value] -> CommandM Snapshot
+takeSnapshot index file version text result goalTypes rendered = do
   ips <- gets theInteractionPoints
   lift do
     modules <- moduleFiles
@@ -273,7 +274,7 @@ takeSnapshot index file version text result goalTypes = do
       pure do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
-        Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
+        Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) (M.findWithDefault [] n rendered) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
     warnings <- getAllWarnings AllWarnings
     diags <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))

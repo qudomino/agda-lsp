@@ -1,13 +1,15 @@
-module AgdaLsp.Render (Block (..), blockDocs, displayDoc, segmentsJSON, nameSegments, siteKinds, nameAt) where
+module AgdaLsp.Render (Block (..), blockDocs, displayDoc, goalDocs, segmentsJSON, nameSegments, siteKinds, nameAt) where
 
 import Prelude hiding (null)
 
-import Agda.Interaction.Base (ComputeMode (..))
+import Agda.Interaction.Base (ComputeMode (..), OutputConstraint_boot (..), OutputForm_boot (..))
+import Agda.Syntax.Internal.Blockers (alwaysUnblock)
+import Agda.Syntax.Position (noRange)
 import Agda.Interaction.BasicOps qualified as B
 import Agda.Interaction.EmacsTop (explainWhyInScope, prettyTypeOfMeta)
 import AgdaLsp.Agda.Compat (prettyGoals, prettyInferredType, prettyInfoError, prettyNormalForm)
 import Agda.Interaction.Response (DisplayInfo, DisplayInfo_boot (..), GoalDisplayInfo_boot (..), GoalTypeAux (..), ResponseContextEntry (..))
-import Agda.Syntax.Common (Arg (..), InteractionId, ModalPolarity (..), getCohesion, getModalPolarity, getQuantity, getRelevance, inverseComposeRelevance, isInstance, isRelevant, modPolarityAnn, moreQuantity)
+import Agda.Syntax.Common (Arg (..), InteractionId (..), ModalPolarity (..), getCohesion, getModalPolarity, getQuantity, getRelevance, inverseComposeRelevance, isInstance, isRelevant, modPolarityAnn, moreQuantity)
 import Agda.Syntax.Concrete.Name qualified as C (LensInScope (..), NameInScope (..))
 import Agda.TypeChecking.Errors (verbalize)
 import Agda.Utils.Function (applyWhen)
@@ -40,6 +42,19 @@ blockDocs :: [Block] -> [Doc]
 blockDocs = concatMap \case
   Flow d -> [d]
   Table rows -> concat [[n, d] | (n, d) <- rows]
+
+-- | The type of each visible goal of the goal list, printed in the goal's
+--   context as 'Agda.Interaction.BasicOps.prettyGoals' prints the goal; a goal
+--   that is not of a type is printed whole.
+goalDocs :: DisplayInfo -> TCM [(Int, Doc)]
+goalDocs = \case
+  Info_AllGoalsWarnings (visible, _) _ -> forM visible \o -> do
+    let ii = B.outputFormId (OutputForm noRange [] alwaysUnblock o)
+    d <- withInteractionId ii case o of
+      OfType _ t -> prettyATop t
+      _ -> prettyATop o
+    pure (interactionId ii, d)
+  _ -> pure []
 
 -- | 'Agda.Interaction.EmacsTop.lispifyDisplayInfo', which that module does
 --   not export, returning the title and the document instead of Emacs Lisp.

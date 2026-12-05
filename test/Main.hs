@@ -747,6 +747,15 @@ tests root =
         items <- getCompletions doc (positionOf "go n" text)
         let labels = map (^. L.label) items
         liftIO $ assertBool (show labels) ("n" `elem` labels && "go" `elem` labels)
+    , testCase "the goal list gives the type of each goal as Agda prints it, with coloured names" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        listed <- goals doc (Position 0 0)
+        let first = take 1 (listed ^.. key "goals" . values)
+            segs = first ^.. traverse . key "segments" . values
+            text = T.concat (segs ^.. traverse . key "text" . _String)
+        liftIO do
+          assertEqual "text" "ℕ" text
+          assertBool (show segs) (not printedNamesHaveSites || any (\g -> g ^? key "text" . _String == Just "ℕ" && g ^? key "type" . _String == Just "type") segs)
     , testCase "inlay hints number the goals" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         hints <- request SMethod_TextDocumentInlayHint (InlayHintParams Nothing doc (Range (Position 0 0) (Position 100 0)))

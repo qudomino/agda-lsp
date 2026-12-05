@@ -181,6 +181,11 @@ tests root =
             let types = [t | (i, t) <- zip [0 :: Int ..] ds, i `mod` 5 == 3]
             assertBool ("constructors: " <> show types) (10 `elem` types)
           InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "decorations mark Agda's problem categories and the holes" $ session root do
+        (doc, _) <- openChecked "Problems.agda"
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) (J.object ["textDocument" .= doc])
+        kinds <- either (fail . show) (pure . (^.. values . key "kind" . _String)) (r ^. L.result)
+        liftIO $ forM_ ["TerminationProblem", "Hole"] \k -> assertBool (T.unpack k <> " in " <> show kinds) (k `elem` kinds)
     , testCase "postulates are told apart from functions by a token modifier" $ session root do
         (doc, _) <- openChecked "Problems.agda"
         toks <- getSemanticTokens doc

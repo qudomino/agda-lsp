@@ -135,6 +135,10 @@ handlers srv =
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond ->
         fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
           respond . Right $ maybe (InR Null) (InL . semanticTokens) found
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) \req respond ->
+        case J.parseEither (J.withObject "agda/decorations" \o -> o J..: "textDocument" >>= (J..: "uri")) (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right uri -> fromSnapshot srv uri \found -> respond (Right (J.toJSON (maybe [] decorations found)))
     , requestHandler SMethod_TextDocumentCodeAction \req respond -> do
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
@@ -476,6 +480,20 @@ semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTo
         Asp.Argument -> SemanticTokenTypes_Parameter
         Asp.Macro -> SemanticTokenTypes_Macro
       _ -> Nothing
+
+decorations :: Snapshot -> [J.Value]
+decorations s =
+  [ J.object ["kind" .= T.pack (show o), "range" .= rangeOfOffsets ti (tokFrom t) (tokTo t)]
+  | t <- IM.elems (snapTokens s)
+  , o <- S.toList (tokOther t)
+  , o `notElem` [Asp.Error, Asp.ErrorWarning, Asp.TypeChecks]
+  ]
+    <> [J.object ["kind" .= ("Hole" :: T.Text), "range" .= rangeOfOffsets ti from to] | (from, to) <- holes]
+  where
+    ti = snapText s
+    holes
+      | snapLoaded s = [(goalFrom g, goalTo g) | g <- snapGoals s]
+      | otherwise = [(tokFrom t, tokTo t) | t <- IM.elems (snapTokens s), tokAspect t == Just Asp.Hole]
 
 runParams :: J.Value -> J.Parser (Uri, Maybe Position, Request)
 runParams = J.withObject "agda.run" \o -> do

@@ -1,10 +1,12 @@
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
+import { Decorations } from "./decorations";
 import { GoalView, Goals } from "./panel";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
+let decorations: Decorations | undefined;
 
 const rewrites = ["AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"] as const;
 type Rewrite = (typeof rewrites)[number];
@@ -35,9 +37,11 @@ async function start(): Promise<void> {
     await client.start();
     client.onNotification("agda/checked", (p: { uri: string }) => {
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
+      decorations?.refreshVisible();
     });
     client.onNotification("agda/display", (p: { uri: string; display: unknown }) => view?.showDisplay(p.display));
     view?.refreshSoon();
+    decorations?.refreshVisible();
   } catch (e) {
     void vscode.window.showErrorMessage(
       `Could not start agda-lsp: ${e instanceof Error ? e.message : String(e)}. Set agda-lsp.server.path to the agda-lsp executable.`,
@@ -165,6 +169,8 @@ async function setRewrite(): Promise<void> {
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   view = new GoalView(() => client);
+  decorations = new Decorations(() => client);
+  context.subscriptions.push(decorations);
   const register = (name: string, f: (...a: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(`agda-lsp.${name}`, f));
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(GoalView.id, view, { webviewOptions: { retainContextWhenHidden: true } }));
 
@@ -217,7 +223,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidChangeTextEditorSelection((e) => {
       if (e.textEditor === vscode.window.activeTextEditor) view?.refreshSoon();
     }),
-    vscode.window.onDidChangeActiveTextEditor(() => view?.refreshSoon()),
+    vscode.window.onDidChangeActiveTextEditor((e) => {
+      view?.refreshSoon();
+      void decorations?.refresh(e);
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("agda-lsp.server")) void restart();
       if (e.affectsConfiguration("agda-lsp.rewrite")) view?.refreshSoon();

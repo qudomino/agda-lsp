@@ -1,0 +1,63 @@
+import * as vscode from "vscode";
+import { LanguageClient, Range } from "vscode-languageclient/node";
+
+interface Decoration {
+  kind: string;
+  range: Range;
+}
+
+const background = (colour: string): vscode.DecorationRenderOptions => ({ backgroundColor: colour, borderRadius: "2px" });
+
+const styles: Record<string, vscode.DecorationRenderOptions> = {
+  Hole: { backgroundColor: "rgba(80, 200, 120, 0.16)", border: "1px solid rgba(80, 200, 120, 0.45)", borderRadius: "3px" },
+  UnsolvedMeta: background("rgba(255, 215, 0, 0.28)"),
+  UnsolvedConstraint: background("rgba(255, 215, 0, 0.28)"),
+  TerminationProblem: background("rgba(255, 160, 122, 0.35)"),
+  PositivityProblem: background("rgba(205, 133, 63, 0.35)"),
+  CoverageProblem: background("rgba(245, 222, 179, 0.35)"),
+  MissingDefinition: background("rgba(255, 140, 0, 0.30)"),
+  ConfluenceProblem: background("rgba(255, 105, 180, 0.30)"),
+  InstanceProblem: background("rgba(186, 85, 211, 0.30)"),
+  CosmeticProblem: { textDecoration: "underline dotted rgba(160, 160, 160, 0.8)" },
+  CatchallClause: background("rgba(160, 160, 160, 0.16)"),
+  Deadcode: { opacity: "0.5", backgroundColor: "rgba(128, 128, 128, 0.18)" },
+  ShadowingInTelescope: { opacity: "0.6", backgroundColor: "rgba(128, 128, 128, 0.18)" },
+  DottedPattern: { fontStyle: "italic" },
+};
+
+export class Decorations implements vscode.Disposable {
+  private readonly types = new Map<string, vscode.TextEditorDecorationType>();
+  private generation = 0;
+
+  constructor(private readonly client: () => LanguageClient | undefined) {
+    for (const [kind, style] of Object.entries(styles)) this.types.set(kind, vscode.window.createTextEditorDecorationType(style));
+  }
+
+  async refresh(editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): Promise<void> {
+    const c = this.client();
+    if (!editor || editor.document.languageId !== "agda" || !c?.isRunning()) return;
+    const generation = ++this.generation;
+    let found: Decoration[];
+    try {
+      found = await c.sendRequest<Decoration[]>("agda/decorations", { textDocument: { uri: c.code2ProtocolConverter.asUri(editor.document.uri) } });
+    } catch {
+      return;
+    }
+    if (generation !== this.generation) return;
+    const byKind = new Map<string, vscode.Range[]>();
+    for (const d of found) {
+      const ranges = byKind.get(d.kind) ?? [];
+      ranges.push(c.protocol2CodeConverter.asRange(d.range));
+      byKind.set(d.kind, ranges);
+    }
+    for (const [kind, type] of this.types) editor.setDecorations(type, byKind.get(kind) ?? []);
+  }
+
+  refreshVisible(): void {
+    for (const editor of vscode.window.visibleTextEditors) void this.refresh(editor);
+  }
+
+  dispose(): void {
+    for (const type of this.types.values()) type.dispose();
+  }
+}

@@ -224,7 +224,7 @@ function page(): string {
     let afterHeading = false;
     return (segs || []).map((seg) => {
       if (seg.role === "heading") { afterHeading = true; return '<span class="heading">' + esc(seg.text) + "</span>"; }
-      if (afterHeading) { afterHeading = false; seg = { ...seg, text: seg.text.replace(/^\n/, "") }; }
+      if (afterHeading) { afterHeading = false; seg = { ...seg, text: seg.text.replace(/^\\n/, "") }; }
       if (seg.role === "label") return '<span class="dim">' + esc(seg.text) + "</span>";
       const style = seg.type ? styleOf(seg) : "";
       if (seg.definition) {

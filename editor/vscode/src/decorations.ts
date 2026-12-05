@@ -24,7 +24,7 @@ const styles: Record<string, vscode.DecorationRenderOptions> = {
   CatchallClause: background("rgba(160, 160, 160, 0.07)"),
   Deadcode: { opacity: "0.5", backgroundColor: "rgba(128, 128, 128, 0.18)" },
   ShadowingInTelescope: { opacity: "0.6", backgroundColor: "rgba(128, 128, 128, 0.18)" },
-  DottedPattern: { fontStyle: "italic" },
+  DottedPattern: { opacity: "0.75" },
 };
 
 export class Decorations implements vscode.Disposable {

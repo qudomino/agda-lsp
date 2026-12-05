@@ -19,7 +19,7 @@ const styles: Record<string, vscode.DecorationRenderOptions> = {
   ConfluenceProblem: background("rgba(255, 105, 180, 0.30)"),
   InstanceProblem: background("rgba(186, 85, 211, 0.30)"),
   CosmeticProblem: { textDecoration: "underline dotted rgba(160, 160, 160, 0.8)" },
-  CatchallClause: background("rgba(160, 160, 160, 0.16)"),
+  CatchallClause: background("rgba(160, 160, 160, 0.07)"),
   Deadcode: { opacity: "0.5", backgroundColor: "rgba(128, 128, 128, 0.18)" },
   ShadowingInTelescope: { opacity: "0.6", backgroundColor: "rgba(128, 128, 128, 0.18)" },
   DottedPattern: { fontStyle: "italic" },
@@ -50,7 +50,8 @@ export class Decorations implements vscode.Disposable {
       ranges.push(c.protocol2CodeConverter.asRange(d.range));
       byKind.set(d.kind, ranges);
     }
-    for (const [kind, type] of this.types) editor.setDecorations(type, byKind.get(kind) ?? []);
+    const hidden = vscode.workspace.getConfiguration("agda-lsp").get<string[]>("decorations.hidden", []);
+    for (const [kind, type] of this.types) editor.setDecorations(type, hidden.includes(kind) ? [] : (byKind.get(kind) ?? []));
   }
 
   refreshVisible(): void {

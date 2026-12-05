@@ -18,6 +18,7 @@ interface Args {
   computeMode?: string;
   expr?: string;
   backend?: string;
+  flag?: boolean;
 }
 
 function config(): vscode.WorkspaceConfiguration {
@@ -114,6 +115,7 @@ async function run(command: string, args: Args = {}): Promise<void> {
         computeMode: args.computeMode ?? config().get<string>("computeMode", "DefaultCompute"),
         expr: args.expr,
         backend: args.backend ?? config().get<string>("backend", "GHC"),
+        flag: args.flag ?? false,
       },
     ],
   });
@@ -226,7 +228,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register("toggleIrrelevant", () => run("toggleIrrelevant"));
   register("version", () => run("version"));
   register("give", goalCommand("give", "Expression to give"));
-  register("refine", goalCommand("refine"));
+  register("refine", goalCommand("refineOrIntro"));
   register("intro", goalCommand("intro"));
   register("elaborateGive", goalCommand("elaborateGive", "Expression to elaborate and give"));
   register("makeCase", goalCommand("makeCase", "Variables to split on (empty: introduce the arguments)"));
@@ -256,6 +258,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("agda-lsp.server")) void restart();
       if (e.affectsConfiguration("agda-lsp.rewrite")) view?.refreshSoon();
+      if (e.affectsConfiguration("agda-lsp.decorations")) decorations?.refreshVisible();
     }),
   );
   await start();

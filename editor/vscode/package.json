@@ -93,6 +93,30 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Use Agda's Emacs-mode key chords (`C-c C-l`, …) in Agda files."
+        },
+        "agda-lsp.decorations.hidden": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Hole",
+              "UnsolvedMeta",
+              "UnsolvedConstraint",
+              "TerminationProblem",
+              "PositivityProblem",
+              "CoverageProblem",
+              "MissingDefinition",
+              "ConfluenceProblem",
+              "InstanceProblem",
+              "CosmeticProblem",
+              "CatchallClause",
+              "Deadcode",
+              "ShadowingInTelescope",
+              "DottedPattern"
+            ]
+          },
+          "default": [],
+          "markdownDescription": "Kinds of Agda's highlighting not to show as backgrounds, e.g. `[\"CatchallClause\"]`. A catch-all clause is one whose equation does not hold definitionally for every argument it matches."
         }
       }
     },
@@ -513,6 +537,22 @@
         "command": "agda-lsp.setRewrite",
         "key": "ctrl+c ctrl+x ctrl+n",
         "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.refine",
+        "key": "ctrl+u ctrl+c ctrl+r",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings",
+        "args": {
+          "flag": true
+        }
+      },
+      {
+        "command": "agda-lsp.give",
+        "key": "ctrl+u ctrl+c ctrl+space",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings",
+        "args": {
+          "flag": true
+        }
       }
     ],
     "viewsContainers": {

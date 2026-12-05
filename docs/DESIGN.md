@@ -323,7 +323,11 @@ otherwise the command offers to create one with the version in use.
   (show goals), the panel shows it until the document is next checked, after
   which it would describe an older text.
 - Hovers: rendered from `agda/hover`, with each name that has a definition
-  site as a command link (`agda-lsp.openDefinition`) to its definition.
+  site as a command link (`agda-lsp.openDefinition`) to its definition. In
+  a qualified name, here and in the panel, each prefix that names a module
+  Agda has loaded (`Data.Nat` in `Data.Nat.ℕ`) links to the start of that
+  module's file; a prefix that is only a directory, or a module alias given
+  by `as`, has no file and is not linked.
 - Commands: all of the above, with the Emacs mode's key chords in Agda files
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an

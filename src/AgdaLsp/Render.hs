@@ -248,7 +248,7 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
             (Just (Asp.Name _ op), Just k) -> a0 {Asp.aspect = Just (Asp.Name (Just k) op)}
             _ -> a0
        in case Asp.aspect a of
-            Just Asp.Name {} | (qualifiers, name) <- qualified t -> qualifiers <> [named a name]
+            Just Asp.Name {} | (qualifiers, name) <- qualified modules t -> qualifiers <> [named a name]
             _ -> [named a t]
     named a t =
       J.object $
@@ -260,17 +260,29 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
 
 -- | A name's segments, the last part of it linked to its definition, given
 --   as its file, offset and module.
-nameSegments :: Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
-nameSegments aspect definition t =
-  let (qualifiers, name) = qualified t
-   in qualifiers <> [J.object (styled aspect name <> ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]])]
+nameSegments :: M.Map T.Text FilePath -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
+nameSegments modules aspect definition t =
+  let (qualifiers, name) = qualified modules t
+   in qualifiers <> [J.object (styled aspect name <> definitionOf definition)]
 
-qualified :: T.Text -> ([J.Value], T.Text)
-qualified t = case T.splitOn "." t of
-  parts@(_ : _ : _) | not (any T.null parts) -> (concat [[J.object (styled moduleAspect m), J.object ["text" .= ("." :: T.Text)]] | m <- init parts], last parts)
+definitionOf :: Maybe (FilePath, Int, T.Text) -> [(J.Key, J.Value)]
+definitionOf definition = ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]]
+
+-- | The module parts of a qualified name, each that names a module Agda
+--   has loaded linked to the start of its file, and the last part.
+qualified :: M.Map T.Text FilePath -> T.Text -> ([J.Value], T.Text)
+qualified modules t = case T.splitOn "." t of
+  parts@(_ : _ : _) | not (any T.null parts) ->
+    ( concat
+        [ [J.object (styled moduleAspect m <> definitionOf (moduleFile (T.intercalate "." (take i parts)))), J.object ["text" .= ("." :: T.Text)]]
+        | (i, m) <- zip [1 ..] (init parts)
+        ]
+    , last parts
+    )
   _ -> ([], t)
   where
     moduleAspect = Just (Asp.Name (Just Asp.Module) False)
+    moduleFile m = (\file -> (file, 1, m)) <$> M.lookup m modules
 
 styled :: Maybe Asp.Aspect -> T.Text -> [(J.Key, J.Value)]
 styled aspect t =

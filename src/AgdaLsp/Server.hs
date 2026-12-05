@@ -947,7 +947,7 @@ richHover s probed off = case hoverParts s probed off of
     segments = \case
       Plain t -> [J.object ["text" .= t]]
       Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
-      Named aspect definition t -> nameSegments aspect definition t
+      Named aspect definition t -> nameSegments (snapModuleFiles s) aspect definition t
 
 aspectLabel :: Asp.Aspect -> Maybe T.Text
 aspectLabel = \case

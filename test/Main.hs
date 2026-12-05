@@ -209,7 +209,7 @@ tests root =
         hover <- either (fail . show) pure (r ^. L.result)
         let segs = hover ^.. key "parts" . values . key "code" . values
         liftIO $ assertBool (rendered hover) (any (\s -> s ^? key "text" . _String == Just "ℕ" && (not printedNamesHaveSites || s ^? key "type" . _String == Just "type")) segs)
-    , testCase "hover colours the modules of qualified names as modules, and links the name" $ session root do
+    , testCase "hover colours the modules of qualified names as modules, and links the name and its module" $ session root do
         (doc, _) <- openChecked "Qualified.agda"
         text <- documentContents doc
         r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "double :" text])
@@ -219,7 +219,8 @@ tests root =
         liftIO do
           assertBool (rendered hover) (seg "Qualified" "namespace" && seg "double" "function")
           assertBool (rendered hover) (seg "N" "namespace" && (not printedNamesHaveSites || seg "ℕ" "type"))
-          assertBool (rendered hover) (any (\x -> x ^? key "text" . _String == Just "double" && maybe False ("Qualified.agda" `T.isSuffixOf`) (x ^? key "definition" . key "file" . _String)) segs)
+          let linkedTo t file = any (\x -> x ^? key "text" . _String == Just t && maybe False (file `T.isSuffixOf`) (x ^? key "definition" . key "file" . _String)) segs
+          assertBool (rendered hover) (linkedTo "double" "/Qualified.agda" && linkedTo "Qualified" "/Qualified.agda")
     , testCase "hover names the kind of a keyword, a pragma and a symbol" $ session root do
         (doc, _) <- openChecked "Qualified.agda"
         text <- documentContents doc

@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
@@ -38,8 +39,21 @@ function config(): vscode.WorkspaceConfiguration {
 let status: vscode.StatusBarItem | undefined;
 let current: Server | undefined;
 
+function heapLimit(): string | undefined {
+  const setting = config().get<string>("server.maxHeap", "").trim();
+  if (setting === "0") return undefined;
+  if (/^\d+[KMG]?$/i.test(setting)) return setting;
+  return `${Math.max(1, Math.floor(os.totalmem() / 2 / 2 ** 30))}G`;
+}
+
 function serverOptions(server: Server): ServerOptions {
-  return { command: server.command, transport: TransportKind.stdio, options: { env: { ...process.env, ...server.env } } };
+  const limit = heapLimit();
+  return {
+    command: server.command,
+    args: limit ? ["+RTS", `-M${limit}`, "-RTS"] : [],
+    transport: TransportKind.stdio,
+    options: { env: { ...process.env, ...server.env } },
+  };
 }
 
 function projectDirectory(): string | undefined {

@@ -159,6 +159,11 @@
           "default": {},
           "markdownDescription": "Environment variables for the server, e.g. `{\"Agda_datadir\": \"…\"}` to use the primitive library of another Agda build (`agda --print-agda-data-dir`), so that both share interface files."
         },
+        "agda-lsp.server.maxHeap": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The most memory the server's heap may use, such as `8G` or `512M`; by default half of the physical memory, and `0` for no limit. When the server needs more, it stops with an error instead of taking more memory and swap."
+        },
         "agda-lsp.agda": {
           "type": "string",
           "default": "",

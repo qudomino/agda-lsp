@@ -9,7 +9,8 @@ select { background: var(--vscode-dropdown-background); color: var(--vscode-drop
 .empty, .dim { color: var(--vscode-descriptionForeground); }
 ul { list-style: none; padding: 0; margin: 0; }
 li { padding: 2px 4px; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
-li.goal { cursor: pointer; }
+li.goal { cursor: pointer; display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; column-gap: 1ch; align-items: baseline; }
+li.goal .line { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
 li.goal:hover { background: var(--vscode-list-hoverBackground); }
 li.current { background: var(--vscode-list-inactiveSelectionBackground); }
 .hole { color: var(--vscode-editorWarning-foreground); }

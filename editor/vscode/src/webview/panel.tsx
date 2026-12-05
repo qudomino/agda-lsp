@@ -43,6 +43,7 @@ interface Goal {
   id: number;
   range: Range;
   type: string;
+  segments?: Segment[];
 }
 
 interface Goals {
@@ -290,7 +291,7 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
   );
 }
 
-function GoalList({ goals }: { goals: Goals }) {
+function GoalList({ goals, styles, dispatch }: { goals: Goals; styles: Record<string, Style>; dispatch: Dispatch }) {
   const others = goals.goals.filter((g) => g.id !== goals.current);
   if (!others.length) return null;
   return (
@@ -299,7 +300,12 @@ function GoalList({ goals }: { goals: Goals }) {
       <ul>
         {others.map((g) => (
           <li key={g.id} class="goal" onClick={() => vscode.postMessage({ kind: "reveal", id: g.id })}>
-            <span class="hole">?{g.id}</span> : {g.type} <span class="dim">· line {g.range.start.line + 1}</span>
+            <span class="hole">?{g.id}</span>
+            <span class="dim">:</span>
+            <span class="type">{g.segments?.length ? <Segments segments={g.segments} styles={styles} dispatch={dispatch} /> : g.type}</span>
+            <span class="line" title={`Line ${g.range.start.line + 1}`}>
+              {g.range.start.line + 1}
+            </span>
           </li>
         ))}
       </ul>
@@ -400,7 +406,7 @@ function Panel() {
       ) : (
         <p class="empty">No Agda file.</p>
       )}
-      {view ? <GoalList goals={view.goals} /> : null}
+      {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
       {view ? <Problems goals={view.goals} /> : null}
       {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} styles={state.styles} dispatch={dispatch} /> : null}
       {state.tooltip ? (

@@ -3,3 +3,4 @@ tsconfig.json
 **/*.map
 node_modules/.bin/**
 test/**
+scripts/**

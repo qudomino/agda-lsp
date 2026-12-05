@@ -2,20 +2,60 @@
   "scopeName": "source.agda",
   "name": "Agda",
   "patterns": [
-    { "include": "#pragma" },
-    { "include": "#comments" },
-    { "name": "string.quoted.double.agda", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.agda", "match": "\\\\." }] },
-    { "name": "constant.character.agda", "match": "'([^'\\\\]|\\\\.)'" },
-    { "name": "markup.other.hole.agda", "begin": "\\{!", "end": "!\\}" },
-    { "name": "keyword.other.agda", "match": "(?<![^\\s(){};.@\"])(abstract|codata|coinductive|constructor|data|do|eta-equality|field|forall|hiding|import|in|inductive|infix|infixl|infixr|instance|interleaved|let|macro|module|mutual|no-eta-equality|opaque|open|overlap|pattern|postulate|primitive|private|public|quote|quoteTerm|record|renaming|rewrite|syntax|tactic|to|unfolding|unquote|unquoteDecl|unquoteDef|using|variable|where|with)(?![^\\s(){};.@\"])" }
+    {
+      "include": "#pragma"
+    },
+    {
+      "include": "#comments"
+    },
+    {
+      "name": "string.quoted.double.agda",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.agda",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.character.agda",
+      "match": "'([^'\\\\]|\\\\.)'"
+    },
+    {
+      "name": "markup.other.hole.agda",
+      "begin": "\\{!",
+      "end": "!\\}"
+    },
+    {
+      "name": "keyword.other.agda",
+      "match": "(?<![^\\s(){};.@\"])(abstract|codata|coinductive|constructor|data|do|eta-equality|field|forall|hiding|import|in|inductive|infix|infixl|infixr|instance|interleaved|let|macro|module|mutual|no-eta-equality|opaque|open|overlap|pattern|postulate|primitive|private|public|quote|quoteTerm|record|renaming|rewrite|syntax|tactic|to|unfolding|unquote|unquoteDecl|unquoteDef|using|variable|where|with)(?![^\\s(){};.@\"])"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.double-dash.agda", "match": "(?<![^\\s(){};.@\"])--.*$" },
-        { "name": "comment.block.agda", "begin": "\\{-(?!#)", "end": "-\\}", "patterns": [{ "include": "#comments" }] }
+        {
+          "name": "comment.line.double-dash.agda",
+          "match": "(?<![^\\s(){};.@\"])--.*$"
+        },
+        {
+          "name": "comment.block.agda",
+          "begin": "\\{-(?!#)",
+          "end": "-\\}",
+          "patterns": [
+            {
+              "include": "#comments"
+            }
+          ]
+        }
       ]
     },
-    "pragma": { "name": "meta.preprocessor.agda", "begin": "\\{-#", "end": "#-\\}" }
+    "pragma": {
+      "name": "meta.preprocessor.agda",
+      "begin": "\\{-#",
+      "end": "#-\\}"
+    }
   }
 }

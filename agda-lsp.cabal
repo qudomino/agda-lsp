@@ -79,7 +79,7 @@ executable agda-lsp
   hs-source-dirs:   app
   main-is:          Main.hs
   ghc-options:      -threaded -rtsopts
-  build-depends:    base, agda-lsp, Agda
+  build-depends:    base, agda-lsp, Agda, text
 
 test-suite tests
   import:             shared
@@ -93,6 +93,7 @@ test-suite tests
     agda-lsp,
     bytestring,
     aeson,
+    containers,
     directory,
     filepath,
     lens,

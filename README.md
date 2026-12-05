@@ -47,6 +47,9 @@ cabal test
 
 The first build compiles Agda 2.9.0 as a library, which takes a while.
 
+The VS Code grammar's keywords are those the linked Agda's lexer reads;
+`scripts/grammar.sh` writes them, and a test fails when they differ.
+
 `scripts/install.sh` builds the server, installs it as `~/.local/bin/agda-lsp`
 and installs the VS Code extension; the extension restarts the server when
 the binary changes.

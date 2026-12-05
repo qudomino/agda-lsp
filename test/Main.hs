@@ -5,7 +5,8 @@ module Main (main) where
 
 import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
-import AgdaLsp.Keywords (keywordCandidates, lexedKeywords)
+import AgdaLsp.Keywords (keywordCandidates, keywords, lexedKeywords)
+import Data.Set qualified as S
 import Agda.Version qualified as Agda
 import Control.Lens ((^.), (^..), (^?))
 import Language.Haskell.TH qualified as TH
@@ -313,6 +314,14 @@ tests root =
         liftIO do
           assertBool (show projection) ("∧assoc" `elem` projection && "∧comm" `elem` projection)
           assertBool (show nested) ("𝟘val" `elem` nested)
+    , testCase "the TextMate grammar knows exactly the keywords of the linked Agda (scripts/grammar.sh writes them)" $ do
+        grammar <- either fail pure . J.eitherDecodeStrict @J.Value =<< BS.readFile "editor/vscode/syntaxes/agda.tmLanguage.json"
+        match <- case [m | p <- grammar ^.. key "patterns" . values, p ^? key "name" . _String == Just "keyword.other.agda", Just m <- [p ^? key "match" . _String]] of
+          m : _ -> pure m
+          [] -> assertFailure "the grammar has no keyword.other.agda rule"
+        let inner = fst (T.breakOn ")(?!" (snd (T.breakOnEnd "])(" match)))
+        lexed <- keywords
+        assertEqual "keywords" (S.fromList lexed) (S.fromList (T.splitOn "|" inner))
     , testCase "completion offers keywords and names in scope" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         items <- getCompletions doc (Position 5 12)

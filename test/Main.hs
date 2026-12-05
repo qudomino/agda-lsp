@@ -812,6 +812,20 @@ tests root =
         items <- getCompletions doc (Position 5 6)
         let labels = map (^. L.label) items
         liftIO $ assertBool (show labels) ("suc" `elem` labels && "_+_" `elem` labels && "data" `notElem` labels)
+    , testCase "references in a document with an error use the last successful check" $ session root do
+        liftIO do
+          createDirectoryIfMissing True (root </> "broken")
+          TIO.writeFile (root </> "broken" </> "broken.agda-lib") "name: broken\ninclude: .\n"
+          TIO.writeFile (root </> "broken" </> "Broken.agda") "module Broken where\n\nrecord R : Set₁ where\n  field\n    cat : Set\n    of : cat → Set\n"
+        (doc, _) <- openChecked ("broken" </> "Broken.agda")
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 2 0) (Position 2 0)) Nothing "-- moved\n")), TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 7 0) (Position 7 0)) Nothing "    bad : nope\n"))]
+        diags <- recheck
+        refs <- getReferences doc (Position 5 4) True
+        renamed <- request SMethod_TextDocumentRename (RenameParams Nothing doc (Position 5 4) "dog")
+        liftIO do
+          assertBool (show (map (^. L.message) diags)) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) diags)
+          assertEqual "references" [Position 5 4, Position 6 9] (sort [r ^. L.range . L.start | r <- refs])
+          assertBool "rename refuses" (either (const True) (const False) (renamed ^. L.result))
     , testCase "completion offers the variables of the clause and the local definitions" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

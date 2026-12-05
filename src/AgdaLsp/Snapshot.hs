@@ -23,6 +23,7 @@ module AgdaLsp.Snapshot
   , importOffset
   , remapSnapshot
   , editInsideGoal
+  , withLastGood
   , goalContext
   , plainly
   ) where
@@ -69,6 +70,7 @@ import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
 import Agda.Utils.RangeMap (toList)
 import AgdaLsp.Text
+import Control.Applicative ((<|>))
 import Control.Monad (forM, mfilter)
 import Control.Monad.Except (catchError)
 import Control.Monad.State (gets, lift)
@@ -215,6 +217,33 @@ remapSnapshot move version text s =
     symbol sym = do
       (a, b) <- range (symFrom sym, symTo sym)
       Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
+
+-- | A snapshot of a failed check completed by the last successful one,
+--   moved onto the same text: its goals, and the names, outline and
+--   variables Agda did not reach before the error. A token keeps what the
+--   failed check found for it, and takes the definition site and aspect of
+--   the successful check's token at the same place when it has none.
+withLastGood :: Snapshot -> Snapshot -> Snapshot
+withLastGood good failed =
+  failed
+    { snapGoals = snapGoals good
+    , snapTokens = IM.union (IM.mapWithKey completed (snapTokens failed)) (IM.filter unclaimed (snapTokens good))
+    , snapNames = M.union (snapNames good) (snapNames failed)
+    , snapSymbols = snapSymbols good
+    , snapDeclarations = snapDeclarations good
+    , snapClauses = snapClauses good
+    , snapBound = snapBound good
+    , snapExported = snapExported good
+    , snapLastGood = True
+    }
+  where
+    completed from t = case IM.lookup from (snapTokens good) of
+      Just g | isJust (tokDef g), Nothing <- tokDef t, tokTo g == tokTo t -> t {tokDef = tokDef g, tokAspect = tokAspect g <|> tokAspect t, tokHere = tokHere g}
+      _ -> t
+    unclaimed g = isJust (tokDef g) && not (overlaps (tokFrom g) (tokTo g))
+    overlaps from to = case IM.lookupLT to (snapTokens failed) of
+      Just (_, t) -> tokTo t > from
+      Nothing -> False
 
 editInsideGoal :: Int32 -> T.Text -> Snapshot -> Maybe Snapshot
 editInsideGoal version text s = do

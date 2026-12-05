@@ -85,6 +85,16 @@ two texts. A start and an end of a range move differently at an insertion
 point, since inserted text comes after what ends there and before what starts
 there. The goals result says when it describes an older text.
 
+When a check fails, its snapshot is completed by the last successful one,
+moved onto the failed check's text: the goals, the outline, the variables,
+and, for each token the failed check left without a definition site, the
+site and kind of the successful check's token at the same place, plus that
+check's tokens where the failed check found none. Agda's commands then run
+in the state of the successful check, so the ranges they return (a case
+split's clause) are moved onto the current text before they are edited.
+Rename refuses in a document with errors, whose uses of a name are not all
+known.
+
 - **Text**: the checked text, for converting Agda's positions (1-based code
   point offsets) to LSP positions (0-based, UTF-16 code units). Agda sources
   use characters outside the BMP (`𝔹`, `𝟘`), so the two differ. Agda reads

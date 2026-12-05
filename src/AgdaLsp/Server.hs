@@ -660,7 +660,7 @@ check srv nuri = do
         assembled <- case good of
           Just g | not (snapLoaded checked) -> do
             moved <- liftIO (movedTo srv nuri version text g)
-            pure checked {snapGoals = snapGoals moved, snapLastGood = True}
+            pure (withLastGood moved checked)
           _ -> pure checked
         snap <- liftIO (evaluate (force assembled))
         info' <- liftIO (evaluate (force info))
@@ -1039,7 +1039,7 @@ renameTarget s off = do
       local = case tokAspect t of
         Just (Asp.Name (Just Asp.Bound) _) -> True
         _ -> definedHere && maybe False (not . Set.member (dsModule site, dsPos site)) (snapExported s)
-  if local then Just (s, t) else Nothing
+  if local && snapLoaded s then Just (s, t) else Nothing
 
 documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
 documentSymbol s sym =

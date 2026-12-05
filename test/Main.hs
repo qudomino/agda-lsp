@@ -39,7 +39,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -132,6 +132,16 @@ tests root =
         hover <- either (fail . show) pure (r ^. L.result)
         let segs = hover ^.. key "parts" . values . key "code" . values
         liftIO $ assertBool (rendered hover) (any (\s -> s ^? key "text" . _String == Just "ℕ" && s ^? key "type" . _String == Just "type") segs)
+    , testCase "hover colours the modules of qualified names as modules" $ session root do
+        (doc, _) <- openChecked "Qualified.agda"
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "double :" text])
+        hover <- either (fail . show) pure (r ^. L.result)
+        let segs = hover ^.. key "parts" . values . key "code" . values
+            seg t ty = any (\x -> x ^? key "text" . _String == Just t && x ^? key "type" . _String == Just ty) segs
+        liftIO do
+          assertBool (rendered hover) (seg "Qualified" "namespace" && seg "double" "function")
+          assertBool (rendered hover) (seg "N" "namespace" && seg "ℕ" "type")
     , testCase "hover shows the type and kind of a name from another module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

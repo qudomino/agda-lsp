@@ -1,4 +1,4 @@
-module AgdaLsp.Render (displayDoc, segmentsJSON, siteKinds, nameAt) where
+module AgdaLsp.Render (displayDoc, segmentsJSON, nameSegments, siteKinds, nameAt) where
 
 import Prelude hiding (null)
 
@@ -185,25 +185,43 @@ nameKindOf = \case
   _ -> Asp.Function
 
 segmentsJSON :: M.Map T.Text FilePath -> M.Map (T.Text, Int) Asp.NameKind -> Doc -> [J.Value]
-segmentsJSON modules kinds doc = map segment (merge (renderTree' (\t -> [(t, Nothing)]) annotate (renderToTree doc)))
+segmentsJSON modules kinds doc = concatMap segment (merge (renderTree' (\t -> [(t, Nothing)]) annotate (renderToTree doc)))
   where
     annotate a = map \(t, inner) -> (t, inner <|> Just a)
     merge = \case
       (t1, Nothing) : (t2, Nothing) : rest -> merge ((t1 <> t2, Nothing) : rest)
       x : rest -> x : merge rest
       [] -> []
-    segment (t, Nothing) = J.object ["text" .= t]
+    segment (t, Nothing) = [J.object ["text" .= t]]
     segment (t, Just a0)
-      | Asp.aspect a0 == Just Asp.Markup = J.object ["text" .= t, "role" .= T.pack (Asp.note a0)]
+      | Asp.aspect a0 == Just Asp.Markup = [J.object ["text" .= t, "role" .= T.pack (Asp.note a0)]]
     segment (t, Just a0) =
       let a = case (Asp.aspect a0, defSiteKey a0 >>= (`M.lookup` kinds)) of
             (Just (Asp.Name _ op), Just k) -> a0 {Asp.aspect = Just (Asp.Name (Just k) op)}
             _ -> a0
-       in J.object $
-        ["text" .= t]
-          <> ["type" .= ty | Just ty <- [tokenType (Asp.aspect a)]]
-          <> ["modifiers" .= ms | let ms = agdaModifiers (Asp.aspect a), not (null ms)]
+       in case Asp.aspect a of
+            Just Asp.Name {} | (qualifiers, name) <- qualified t -> qualifiers <> [named a name]
+            _ -> [named a t]
+    named a t =
+      J.object $
+        styled (Asp.aspect a) t
           <> [ "definition" .= J.object ["file" .= file, "offset" .= Asp.defSitePos d, "module" .= T.pack (prettyShow (Asp.defSiteModule d))]
              | d <- maybeToList (Asp.definitionSite a)
              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
              ]
+
+nameSegments :: Maybe Asp.Aspect -> T.Text -> [J.Value]
+nameSegments aspect t = let (qualifiers, name) = qualified t in qualifiers <> [J.object (styled aspect name)]
+
+qualified :: T.Text -> ([J.Value], T.Text)
+qualified t = case T.splitOn "." t of
+  parts@(_ : _ : _) | not (any T.null parts) -> (concat [[J.object (styled moduleAspect m), J.object ["text" .= ("." :: T.Text)]] | m <- init parts], last parts)
+  _ -> ([], t)
+  where
+    moduleAspect = Just (Asp.Name (Just Asp.Module) False)
+
+styled :: Maybe Asp.Aspect -> T.Text -> [(J.Key, J.Value)]
+styled aspect t =
+  ["text" .= t]
+    <> ["type" .= ty | Just ty <- [tokenType aspect]]
+    <> ["modifiers" .= ms | let ms = agdaModifiers aspect, not (null ms)]

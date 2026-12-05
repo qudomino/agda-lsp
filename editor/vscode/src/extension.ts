@@ -6,6 +6,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 import { Decorations } from "./decorations";
 import { GoalView, Goals, isAgda } from "./panel";
 import { codeHtml, HoverSegment } from "./hoverHtml";
+import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
 import { ancestors, findVersionFile, idOf, installedServers, resolve, Server, Settings, versionFileName } from "./versions";
 
@@ -247,13 +248,15 @@ async function start(): Promise<void> {
 async function stop(): Promise<void> {
   const running = client;
   client = undefined;
-  if (running?.isRunning()) await running.stop();
+  await running?.stop().catch(() => undefined);
 }
 
-async function restart(): Promise<void> {
+const lifecycle = new Lifecycle();
+
+const restart = lifecycle.coalesced(async () => {
   await stop();
   await start();
-}
+});
 
 function agdaEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;
@@ -497,7 +500,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       if (e.affectsConfiguration("agda-lsp.decorations")) decorations?.refreshVisible();
     }),
   );
-  await start();
+  await lifecycle.chain(start);
   return {
     goals,
     refreshPanel: async () => {
@@ -509,5 +512,5 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 
 export function deactivate(): Promise<void> {
   if (watched) fs.unwatchFile(watched);
-  return stop();
+  return lifecycle.chain(stop);
 }

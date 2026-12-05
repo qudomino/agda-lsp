@@ -124,6 +124,8 @@ known.
   unsolved goals and metas.
 - **Scope**: the names in scope at the top level of the module, for
   completion.
+- **Include directories**: the directories Agda searches for modules
+  (`optAbsoluteIncludePaths`), for completing module names after `import`.
 - **Symbols**: the module's definitions, nested by submodule.
 
 ## LSP features
@@ -136,7 +138,7 @@ known.
 | References | tokens with the same definition site, in all open documents' snapshots and the project's other modules (below) |
 | Hover | name: kind and type; hole: goal and context |
 | Document symbols | snapshot symbols |
-| Completion | keywords and names in scope |
+| Completion | keywords and names in scope; after `import`, the modules and directories under the include directories |
 | Code actions at a goal | give, refine, introduce, case split, auto, solve, elaborate and give |
 | `agda.run` command | every command of Agda's Emacs mode (below) |
 | `agda/goals` request | goals of a document and the goal under the cursor, for the panel |

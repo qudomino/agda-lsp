@@ -28,7 +28,9 @@ panel. See `docs/DESIGN.md` for how it works.
   has loaded since the server started.
 - Go to definition, references and highlights of a name, document and
   workspace symbols, folding, rename, completion of keywords, names in
-  scope, qualified names and local variables.
+  scope, qualified names, local variables, and module names after
+  `import`, from the directories Agda searches (the libraries and their
+  dependencies).
 - The project: **Agda: Check project** checks the modules of the current
   file's project (the include directories of its `.agda-lib`, or its project
   root) that are not open, as importing them would: a module whose interface

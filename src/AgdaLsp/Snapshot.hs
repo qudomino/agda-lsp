@@ -68,6 +68,7 @@ import Data.List (nub)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
+import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Utils.RangeMap (toList)
 import AgdaLsp.Text
 import Control.Applicative ((<|>))
@@ -181,6 +182,7 @@ data Snapshot = Snapshot
   , snapRendered :: M.Map T.Text [J.Value]
   , snapExported :: Maybe (Set.Set (T.Text, Int))
   , snapDeclarations :: [(Int, Int)]
+  , snapIncludeDirs :: [FilePath]
   }
   deriving stock (Generic)
   deriving anyclass (NFData)
@@ -312,6 +314,7 @@ takeSnapshot index file version text result goalTypes rendered = do
     imports <- transitiveImports modules (map fst (iImportedModules iface))
     docs <- liftIO (readIORef recorded)
     kinds <- siteKinds index (M.elems docs) `catchError` \_ -> pure M.empty
+    includeDirs <- includeDirectories
     pure
       Snapshot
         { snapFile = file
@@ -333,6 +336,7 @@ takeSnapshot index file version text result goalTypes rendered = do
         , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
         , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (C.modDecls (srcModule (crSource result)))
+        , snapIncludeDirs = includeDirs
         }
 
 -- | The binding sites of the names other modules can use: those the
@@ -472,6 +476,7 @@ failedSnapshot file version text err shown previous = do
         `catchError` \_ -> pure Set.empty
     _ -> pure Set.empty
   let failing = maybe Set.empty Set.singleton (mfilter (/= file) (fileOf (P.getRange err)))
+  includeDirs <- includeDirectories `catchError` \_ -> pure []
   fixes <- case err of
     TypeError _ _ cl | NotInScope x <- clValue cl -> openImports (indexText text) x `catchError` \_ -> pure []
     _ -> pure []
@@ -502,7 +507,13 @@ failedSnapshot file version text err shown previous = do
       , snapRendered = maybe M.empty snapRendered previous
       , snapExported = snapExported =<< previous
       , snapDeclarations = maybe [] snapDeclarations previous
+      , snapIncludeDirs = if null includeDirs then maybe [] snapIncludeDirs previous else includeDirs
       }
+
+-- | The directories Agda looks for modules in: those of the file's
+--   libraries and their dependencies, and Agda's primitive modules.
+includeDirectories :: TCM [FilePath]
+includeDirectories = map filePath . optAbsoluteIncludePaths <$> commandLineOptions
 
 moduleFiles :: TCM (M.Map T.Text FilePath)
 moduleFiles = do

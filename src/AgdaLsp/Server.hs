@@ -50,7 +50,8 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
-import Data.List (intercalate, sortOn)
+import Data.Char (isSpace)
+import Data.List (intercalate, isPrefixOf, isSuffixOf, sortOn)
 import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
@@ -65,8 +66,8 @@ import Language.LSP.Protocol.Message hiding (Request)
 import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
-import System.Directory (canonicalizePath, doesFileExist)
-import System.FilePath (takeExtension, takeFileName)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory)
+import System.FilePath (takeExtension, takeFileName, (</>))
 import System.Timeout (timeout)
 
 data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
@@ -222,10 +223,12 @@ handlers srv =
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
         vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
-        anySnapshot srv (p ^. L.textDocument . L.uri) \found ->
-          respond . Right . InL $ case found of
-            Nothing -> keywordItems (srvKeywords srv)
-            Just s -> completions (srvKeywords srv) s (indexText . virtualFileText <$> vf) (p ^. L.position)
+        anySnapshot srv (p ^. L.textDocument . L.uri) \found -> do
+          let current = indexText . virtualFileText <$> vf
+          case (found, importedPrefix =<< (lineBefore (p ^. L.position) <$> (current <|> (snapText <$> found)))) of
+            (Just s, Just prefix) -> liftIO (moduleItems (snapIncludeDirs s) prefix) >>= respond . Right . InL
+            (Nothing, _) -> respond (Right (InL (keywordItems (srvKeywords srv))))
+            (Just s, Nothing) -> respond (Right (InL (completions (srvKeywords srv) s current (p ^. L.position))))
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
@@ -1070,6 +1073,40 @@ blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing N
 
 keywordItems :: [T.Text] -> [CompletionItem]
 keywordItems ks = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- ks]
+
+-- | The text of a position's line before it.
+lineBefore :: Position -> TextIndex -> T.Text
+lineBefore pos@(Position l _) ti = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
+
+-- | The part of a module name written so far after @import@.
+importedPrefix :: T.Text -> Maybe T.Text
+importedPrefix before = case reverse (T.words before) of
+  "import" : _ | endsInSpace -> Just ""
+  partial : "import" : _ | not endsInSpace -> Just partial
+  _ -> Nothing
+  where
+    endsInSpace = maybe False (isSpace . snd) (T.unsnoc before)
+
+-- | The modules and directories of modules that can follow the qualifier of
+--   a partly written module name, in the directories Agda looks for modules
+--   in.
+moduleItems :: [FilePath] -> T.Text -> IO [CompletionItem]
+moduleItems dirs prefix = do
+  let qualifier = map T.unpack (init (T.splitOn "." prefix))
+  found <- forM dirs \dir -> do
+    let here = foldl (</>) dir qualifier
+    entries <- either (const []) id <$> (try (listDirectory here) :: IO (Either IOException [FilePath]))
+    forM [e | e <- entries, not ("." `isPrefixOf` e), e /= "_build"] \e -> do
+      isDir <- doesDirectoryExist (here </> e)
+      pure case [take (length e - length ext) e | ext <- Compat.sourceExtensions, ext `isSuffixOf` e] of
+        name : _ | not isDir -> [(T.pack name, True)]
+        _ | isDir, '.' `notElem` e -> [(T.pack e, False)]
+        _ -> []
+  pure
+    [ blankItem name & L.kind ?~ CompletionItemKind_Module & L.detail ?~ (if isModule then "module" else "directory of modules")
+    | (name, isModule) <- M.toList (M.fromListWith (||) (concat (concat found)))
+    , not (T.null name)
+    ]
 
 completions :: [T.Text] -> Snapshot -> Maybe TextIndex -> Position -> [CompletionItem]
 completions ks s current pos =

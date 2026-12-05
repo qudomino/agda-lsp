@@ -826,6 +826,14 @@ tests root =
           assertBool (show (map (^. L.message) diags)) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) diags)
           assertEqual "references" [Position 5 4, Position 6 9] (sort [r ^. L.range . L.start | r <- refs])
           assertBool "rename refuses" (either (const True) (const False) (renamed ^. L.result))
+    , testCase "completion after import offers the modules Agda can find" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "open import Agda.Builtin.Eq\nimport \n"))]
+        builtin <- map (^. L.label) <$> getCompletions doc (Position 1 27)
+        top <- map (^. L.label) <$> getCompletions doc (Position 2 7)
+        liftIO do
+          assertBool (show builtin) ("Equality" `elem` builtin && "Nat" `elem` builtin && "data" `notElem` builtin)
+          assertBool (show top) ("Nat" `elem` top && "Agda" `elem` top && "Goals" `elem` top)
     , testCase "completion offers the variables of the clause and the local definitions" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

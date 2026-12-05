@@ -271,6 +271,7 @@ async function start(): Promise<void> {
   try {
     await client.start();
     client.onNotification("agda/checked", (p: { uri: string }) => {
+      view?.checked(p.uri);
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
       decorations?.refreshVisible();
     });

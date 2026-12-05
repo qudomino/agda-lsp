@@ -36,7 +36,7 @@ interface AgdaResponse {
   rendered?: Rendered;
   message?: string;
   solution?: string;
-  info?: unknown;
+  info?: { kind?: string };
 }
 
 interface Goal {
@@ -119,7 +119,8 @@ type Incoming =
   | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string }
   | { kind: "display"; uri: string; display: Display }
   | { kind: "description"; id: number; info: NameInfo | null }
-  | { kind: "progress"; uri: string; lines: string[] };
+  | { kind: "progress"; uri: string; lines: string[] }
+  | { kind: "checked"; uri: string };
 
 type Outgoing =
   | { kind: "ready" }
@@ -151,6 +152,14 @@ type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" }
 
 let nextTooltip = 0;
 
+const isGoalList = (r: AgdaResponse) => r.kind === "DisplayInfo" && r.info?.kind === "AllGoalsWarnings";
+
+function withoutGoalLists(display: Display): Display | undefined {
+  if (display.kind !== "Responses" || !display.edited) return display;
+  const responses = display.responses.filter((r) => !isGoalList(r));
+  return responses.length ? { ...display, responses } : undefined;
+}
+
 function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "styles":
@@ -162,8 +171,15 @@ function reduce(state: State, action: Action): State {
     }
     case "dismiss":
       return { ...state, display: undefined };
-    case "display":
-      return { ...state, display: action.display.kind === "Loaded" ? undefined : { uri: action.uri, display: action.display }, tooltip: undefined };
+    case "display": {
+      const display = action.display.kind === "Loaded" ? undefined : withoutGoalLists(action.display);
+      return { ...state, display: display && { uri: action.uri, display }, tooltip: undefined };
+    }
+    case "checked": {
+      const shown = state.display;
+      const stale = shown?.uri === action.uri && shown.display.kind === "Responses" && shown.display.responses.length > 0 && shown.display.responses.every(isGoalList);
+      return stale ? { ...state, display: undefined } : state;
+    }
     case "progress":
       return { ...state, progress: action.lines.length ? { uri: action.uri, lines: action.lines } : state.progress?.uri === action.uri ? undefined : state.progress };
     case "hover":

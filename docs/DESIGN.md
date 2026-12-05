@@ -312,7 +312,12 @@ otherwise the command offers to create one with the version in use.
   click to jump to a goal. Agda aligns a context, and the names of module
   contents and search results, by padding names with spaces, which assumes
   every character is one column wide; the server sends these rows as table
-  cells instead, and the panel lays them out as a grid.
+  cells instead, and the panel lays them out as a grid. Commands that edit the text (give, refine, case split, …) also
+  make Agda display its list of all goals and errors (`AllGoalsWarnings`);
+  the panel does not show that list, since the check after the edit updates
+  the panel's own goals and errors. When the list is asked for directly
+  (show goals), the panel shows it until the document is next checked, after
+  which it would describe an older text.
 - Commands: all of the above, with the Emacs mode's key chords in Agda files
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an

@@ -83,5 +83,17 @@ assert.ok([...body.querySelectorAll("h3")].some((h) => h.textContent.includes("N
 body.querySelector("h3 .close").dispatchEvent(new window.MouseEvent("click"));
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("Normal form"), "and can be closed");
+const allGoals = (text) => ({ kind: "DisplayInfo", info: { kind: "AllGoalsWarnings" }, rendered: { title: "All Goals, Errors", segments: [seg(text)] } });
+post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Show goals", goal: null, edited: false, responses: [allGoals("_11 : _10 [ at /x/Two.agda:17.21-22 ]")] } });
+await new Promise((r) => setTimeout(r, 200));
+post({ kind: "checked", uri: "file:///x/Other.agda" });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(body.textContent.includes("_11 : _10"), "a check of another document leaves the goal list shown");
+post({ kind: "checked", uri: "file:///x/Two.agda" });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(!body.textContent.includes("_11 : _10"), "a check of the document removes the goal list it replaces");
+post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Give", goal: 0, edited: true, responses: [allGoals("after the give")] } });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(!body.textContent.includes("after the give") && !body.textContent.includes("Done."), "a command that edited the document shows no goal list");
 console.log("panel: passed");
 await window.happyDOM.close();

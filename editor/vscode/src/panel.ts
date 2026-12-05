@@ -118,6 +118,10 @@ export class GoalView implements vscode.WebviewViewProvider {
     this.timer = setTimeout(() => void this.refresh(), 100);
   }
 
+  checked(uri: string): void {
+    void this.view?.webview.postMessage({ kind: "checked", uri: vscode.Uri.parse(uri).toString() });
+  }
+
   showDisplay(uri: string, display: unknown): void {
     void this.view?.webview.postMessage({ kind: "display", uri, display });
   }

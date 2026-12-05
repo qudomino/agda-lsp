@@ -150,10 +150,15 @@ unless it has unsolved metas. Agda decides what is up to date; the server
 keeps, per module, the uses of names taken from the highlighting of the
 loaded interface, by the interface's full hash.
 
-- **Check project** (`agda.checkProject`) loads every such module in turn,
-  each under the session's lock, so that checks of open documents are not
-  held up for more than one module, and publishes their warnings, or the
-  error that stopped them, for their files.
+Each piece of work across the project (checking it, finding references,
+renaming) loads the modules in one state of its own (`inProject`), started
+from a reset state and kept between modules, so that each module is loaded
+once, as in one run of Agda; the session's lock is taken for one module at a
+time, so that checks of open documents are not held up for longer.
+
+- **Check project** (`agda.checkProject`) loads every such module in turn
+  and publishes their warnings, or the error that stopped them, for their
+  files.
 - **References** add the uses in those modules to those in the open
   documents.
 - **Rename** of a name that is not local takes the name as written at its

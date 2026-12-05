@@ -7,7 +7,7 @@ import Agda.Syntax.Parser.Tokens (Token (TokEOF, TokId))
 import Agda.TypeChecking.Monad
 import Agda.Utils.Hash (Hash)
 import AgdaLsp.Agda.Compat (sourceExtensions)
-import AgdaLsp.Agda.Session (Session, importModule, withAgda)
+import AgdaLsp.Agda.Session (ProjectState, Session, importModule, inProject)
 import AgdaLsp.Snapshot (Diag, Snapshot (..), failedSnapshot, highlighting, moduleFiles, shownIn, warningDiag)
 import AgdaLsp.Snapshot qualified as Snapshot
 import AgdaLsp.Text (TextIndex, indexText)
@@ -58,12 +58,13 @@ sourceFiles = go Set.empty
               dirs = [real </> e | (e, True) <- kinds]
           (files <>) <$> go (Set.insert real seen) (dirs <> rest)
 
--- | A module that is not open, as importing it finds it. Its uses of names
---   are kept for each version of its interface, by the interface's hash.
-closedModule :: Session -> [String] -> TVar (M.Map FilePath (Hash, Indexed)) -> FilePath -> IO Closed
-closedModule session args cache file = do
+-- | A module that is not open, as importing it finds it, in the state of the
+--   piece of work it belongs to. Its uses of names are kept for each version
+--   of its interface, by the interface's hash.
+closedModule :: Session -> ProjectState -> [String] -> TVar (M.Map FilePath (Hash, Indexed)) -> FilePath -> IO Closed
+closedModule session project args cache file = do
   known <- M.lookup file <$> readTVarIO cache
-  outcome <- withAgda session do
+  outcome <- inProject session project do
     (Right <$> imported known) `catchError` \err -> do
       text <- liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)
       snap <- failedSnapshot file 0 text err mempty Nothing

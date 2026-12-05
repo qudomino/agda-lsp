@@ -11,6 +11,9 @@ module AgdaLsp.Agda.Session
   , loadText
   , runInteractionCommand
   , withAgda
+  , ProjectState
+  , newProjectState
+  , inProject
   , projectDirectories
   , importModule
   ) where
@@ -154,6 +157,27 @@ withAgda s act = withMVar (sesLock s) \_ -> do
     after <- readTCStateRef (sesTC s)
     writeTCStateRef (sesTC s) (set lensPersistentState (after ^. lensPersistentState) before)
 
+-- | The state of one piece of work across the modules of a project, such as
+--   checking them all: it starts afresh and is kept between the calls of
+--   'inProject', so that each module is loaded once, as in one run of Agda.
+newtype ProjectState = ProjectState (IORef (Maybe TCState))
+
+newProjectState :: IO ProjectState
+newProjectState = ProjectState <$> newIORef Nothing
+
+-- | Runs Agda work in the project state, under the session's lock, which is
+--   released between calls.
+inProject :: Session -> ProjectState -> TCM a -> IO a
+inProject s (ProjectState ref) act = withMVar (sesLock s) \_ -> do
+  before <- readTCStateRef (sesTC s)
+  saved <- readIORef ref
+  mapM_ (writeTCStateRef (sesTC s) . set lensPersistentState (before ^. lensPersistentState)) saved
+  a <- runTC s (maybe resetState (const (pure ())) saved >> act) `onException` writeTCStateRef (sesTC s) before
+  after <- readTCStateRef (sesTC s)
+  writeIORef ref (Just after)
+  writeTCStateRef (sesTC s) (set lensPersistentState (after ^. lensPersistentState) before)
+  pure a
+
 -- | The directories holding the modules of a file's project: the include
 --   directories of its libraries, or its project root when it has none.
 projectDirectories :: FilePath -> T.Text -> TCM [FilePath]
@@ -251,7 +275,6 @@ moduleOptions args opts0 fp src = do
 --   module's text on disk.
 importModule :: Session -> [String] -> FilePath -> TCM (T.Text, ModuleInfo)
 importModule s args file = do
-  resetState
   fp <- liftIO (absolute file)
   bytes <- liftIO (BS.readFile file)
   let text = TE.decodeUtf8Lenient (fromMaybe bytes (BS.stripPrefix (BS.pack [0xEF, 0xBB, 0xBF]) bytes))

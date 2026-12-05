@@ -420,10 +420,10 @@ diagnosticIn ti d =
     Nothing
 
 -- | A module that is not open, as importing it finds it.
-upToDate :: Server -> FilePath -> IO Closed
-upToDate srv file = do
+upToDate :: Server -> ProjectState -> FilePath -> IO Closed
+upToDate srv project file = do
   args <- readTVarIO (srvArgs srv)
-  closedModule (srvSession srv) args (srvIndex srv) file
+  closedModule (srvSession srv) project args (srvIndex srv) file
 
 -- | The source files of the project of a file, and of those the ones open
 --   as documents.
@@ -439,8 +439,9 @@ projectFiles srv file text = do
 closedModuleUses :: Server -> FilePath -> T.Text -> IO [(FilePath, Indexed)]
 closedModuleUses srv file text = do
   (files, open) <- projectFiles srv file text
+  project <- newProjectState
   found <- forM [f | f <- files, M.notMember f open] \f ->
-    synchronous (upToDate srv f) <&> \case
+    synchronous (upToDate srv project f) <&> \case
       Right (Fresh ix) -> Just (f, ix)
       _ -> Nothing
   pure (catMaybes found)
@@ -456,10 +457,11 @@ checkProject srv uri = case uriToFilePath uri of
     (files, open) <- liftIO (projectFiles srv file text)
     let closedFiles = [f | f <- files, M.notMember f open]
         total = max 1 (length closedFiles)
+    project <- liftIO newProjectState
     withProgress "Checking the project" Nothing Cancellable \update -> do
       reported <- forM (zip [0 :: Int ..] closedFiles) \(i, f) -> do
         update (ProgressAmount (Just (fromIntegral (i * 100 `div` total))) (Just (T.pack (takeFileName f))))
-        outcome <- liftIO (synchronous (upToDate srv f))
+        outcome <- liftIO (synchronous (upToDate srv project f))
         let ds = case outcome of
               Right (Fresh ix) -> map (diagnosticIn (ixText ix)) (ixWarnings ix)
               Right (Failed ti problems) -> map (diagnosticIn ti) problems
@@ -477,13 +479,14 @@ checkProject srv uri = case uriToFilePath uri of
 projectRename :: Server -> FilePath -> Snapshot -> DefSite -> T.Text -> Lsp (Either T.Text WorkspaceEdit)
 projectRename srv file s site new = liftIO do
   (files, open) <- projectFiles srv file (indexedText (snapText s))
+  project <- newProjectState
   defining <- traverse canonicalizePath (dsFile site)
   let uses f = case M.lookup f open of
         Just snap
           | snapLoaded snap -> pure (Right (Just (snapVersion snap), snapText snap, snapTokens snap))
           | otherwise -> pure (Left (T.pack (takeFileName f) <> " has errors, so its uses of the name are unknown"))
         Nothing ->
-          synchronous (upToDate srv f) <&> \case
+          synchronous (upToDate srv project f) <&> \case
             Right (Fresh ix) -> Right (Nothing, ixText ix, ixTokens ix)
             _ -> Left (T.pack (takeFileName f) <> " has errors, so its uses of the name are unknown")
       written ti t = sliceOffsets ti (tokFrom t) (tokTo t)

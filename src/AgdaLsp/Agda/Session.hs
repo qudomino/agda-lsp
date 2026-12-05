@@ -192,7 +192,7 @@ parseSourceText f sourceFile text = do
       libs <- getAgdaLibFiles f name
       pure
         Source
-          { srcText = TL.fromStrict text
+          { srcText = TL.fromStrict (T.copy text)
           , srcFileType = fileType
           , srcOrigin = sourceFile
           , srcModule = parsed

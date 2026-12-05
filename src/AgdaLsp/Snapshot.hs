@@ -59,7 +59,7 @@ import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
 import Agda.Utils.RangeMap (toList)
 import AgdaLsp.Text
-import Control.Monad (forM)
+import Control.Monad (forM, mfilter)
 import Control.Monad.Except (catchError)
 import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
@@ -392,6 +392,12 @@ failedSnapshot file version text err shown previous = do
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
   diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
+  loaded <- case err of
+    TypeError _ atError _ ->
+      localTCState (putTC atError >> moduleFiles >>= \mods -> transitiveImports mods (Set.toList (atError ^. stImportedModules)))
+        `catchError` \_ -> pure Set.empty
+    _ -> pure Set.empty
+  let failing = maybe Set.empty Set.singleton (mfilter (/= file) (fileOf (P.getRange err)))
   let errDiag = case err of
         TypeError _ _ cl | not (isNonFatal (clValue cl)) -> located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)
         _ -> located file (P.getRange err) SevError Nothing msg
@@ -412,7 +418,7 @@ failedSnapshot file version text err shown previous = do
       , snapQualified = maybe M.empty snapQualified previous
       , snapSymbols = maybe [] snapSymbols previous
       , snapModuleFiles = modules
-      , snapImports = maybe Set.empty snapImports previous
+      , snapImports = loaded <> failing <> maybe Set.empty snapImports previous
       , snapClauses = []
       , snapBound = maybe M.empty snapBound previous
       , snapLastGood = False

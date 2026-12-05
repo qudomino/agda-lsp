@@ -421,6 +421,32 @@ tests root =
         liftIO do
           assertEqual "before" [] before
           assertBool (show after) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) after)
+    , testCase "after a module is saved, its importers load its new interface instead of checking it" $ session root do
+        stamp <- liftIO getCurrentTime
+        let depText v = "module SavedDep where\n\n-- " <> T.pack (show stamp) <> "\n\ndata D : Set where\n  " <> v <> " : D\n"
+        liftIO (TIO.writeFile (root </> "SavedDep.agda") (depText "d"))
+        liftIO (TIO.writeFile (root </> "SavedUser.agda") "module SavedUser where\n\nopen import SavedDep\n\nx : D\nx = e\n")
+        (dep, _) <- openChecked "SavedDep.agda"
+        _ <- openDoc "SavedUser.agda" agda
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        depBefore <- documentContents dep
+        changeDoc dep [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument (T.replace "  d : D" "  e : D" depBefore)))]
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        after <- documentContents dep
+        liftIO (TIO.writeFile (root </> "SavedDep.agda") after)
+        sendNotification SMethod_TextDocumentDidSave (DidSaveTextDocumentParams dep Nothing)
+        sendNotification SMethod_WorkspaceDidChangeWatchedFiles (DidChangeWatchedFilesParams [FileEvent (filePathToUri (root </> "SavedDep.agda")) FileChangeType_Changed])
+        let checkedUser = do
+              n <- customNotification (Proxy :: Proxy "agda/checked")
+              let u = J.toJSON n ^? key "params" . key "uri" . _String
+              if maybe False ("SavedUser.agda" `T.isSuffixOf`) u then pure n else checkedUser
+        msgs <- manyTill anyMessage checkedUser
+        diags <- getCurrentDiagnostics (TextDocumentIdentifier (filePathToUri (root </> "SavedUser.agda")))
+        let progress = [(p ^? key "uri" . _String, p ^? key "message" . _String) | m <- msgs, let v = J.toJSON m, v ^? key "method" . _String == Just "agda/progress", Just p <- [v ^? key "params"]]
+            userChecks = [msg | (Just u, Just msg) <- progress, "SavedUser.agda" `T.isSuffixOf` u, "Checking" `T.isInfixOf` msg]
+        liftIO do
+          assertEqual "the importer is checked again and now succeeds" [] (map (^. L.message) diags)
+          assertBool (show userChecks) (not (any ("Checking SavedDep" `T.isInfixOf`) userChecks))
     , testCase "unsaved text leaves the module's interface file as it was" $ session root do
         liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
         (doc, _) <- openChecked "Iface.agda"

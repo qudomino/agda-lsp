@@ -85,6 +85,7 @@ data Diag = Diag
   { diagRange :: Maybe (Int, Int)
   , diagSeverity :: Severity
   , diagMessage :: T.Text
+  , diagCode :: Maybe T.Text
   }
 
 data Symbol = Symbol
@@ -110,6 +111,7 @@ data Snapshot = Snapshot
   , snapScope :: [Entry]
   , snapSymbols :: [Symbol]
   , snapModuleFiles :: M.Map T.Text FilePath
+  , snapImports :: Set.Set FilePath
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
@@ -142,6 +144,7 @@ takeSnapshot file version text result goalTypes = do
     diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
     let scope = scopeEntries (iInsideScope (crInterface result))
     symbols <- documentSymbols file (indexText text) own
+    imports <- transitiveImports modules (map fst (iImportedModules iface))
     pure
       Snapshot
         { snapFile = file
@@ -155,6 +158,7 @@ takeSnapshot file version text result goalTypes = do
         , snapScope = scope
         , snapSymbols = symbols
         , snapModuleFiles = modules
+        , snapImports = imports
         }
 
 failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> HighlightingInfo -> Maybe Snapshot -> TCM Snapshot
@@ -166,7 +170,7 @@ failedSnapshot file version text err shown previous = do
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
   diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
-  let errDiag = Diag (offsetsIn file (P.getRange err)) SevError (withPlace file (P.getRange err) msg)
+  let errDiag = located file (P.getRange err) SevError msg
   pure
     Snapshot
       { snapFile = file
@@ -180,12 +184,22 @@ failedSnapshot file version text err shown previous = do
       , snapScope = maybe [] snapScope previous
       , snapSymbols = maybe [] snapSymbols previous
       , snapModuleFiles = modules
+      , snapImports = maybe Set.empty snapImports previous
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)
 moduleFiles = do
   m2s <- useSession lensModuleToSourceId
   M.fromList <$> forM (M.toList m2s) \(m, sf) -> (moduleText m,) . filePath <$> srcFilePath sf
+
+transitiveImports :: M.Map T.Text FilePath -> [TopLevelModuleName] -> TCM (Set.Set FilePath)
+transitiveImports modules direct = do
+  visited <- getVisitedModules
+  let go seen [] = seen
+      go seen (m : rest)
+        | Set.member m seen = go seen rest
+        | otherwise = go (Set.insert m seen) (maybe [] (map fst . iImportedModules . miInterface) (M.lookup m visited) <> rest)
+  pure (Set.fromList [f | m <- Set.toList (go Set.empty direct), Just f <- [M.lookup (moduleText m) modules]])
 
 moduleText :: TopLevelModuleName -> T.Text
 moduleText = T.pack . prettyShow
@@ -220,7 +234,32 @@ warningDiag file w = do
   let sev = case classifyWarning (tcWarning w) of
         ErrorWarnings -> SevError
         AllWarnings -> SevWarning
-  pure (Diag (offsetsIn file (tcWarningRange w)) sev (T.pack (tcWarningString w)))
+  pure (located file (tcWarningRange w) sev (T.pack (tcWarningString w)))
+
+located :: FilePath -> P.Range -> Severity -> T.Text -> Diag
+located file r sev msg =
+  let (code, body) = splitMessage msg
+      place = offsetsIn file r
+   in Diag place sev (if isJust place then body else withPlace file r body) code
+
+splitMessage :: T.Text -> (Maybe T.Text, T.Text)
+splitMessage msg =
+  let (first, rest) = T.breakOn "\n" msg
+      body = T.strip (T.drop 1 rest)
+      after marker = snd (T.breakOnEnd marker first)
+      header
+        | ": error: " `T.isInfixOf` first = Just (after ": error: ")
+        | ": warning: " `T.isInfixOf` first = Just (after ": warning: ")
+        | otherwise = Nothing
+   in case header of
+        Just h
+          | Just named <- T.stripPrefix "[" h
+          , (code, close) <- T.breakOn "]" named
+          , not (T.null close) ->
+              (Just code, T.strip (T.drop 1 close <> "\n" <> body))
+          | Just named <- T.stripPrefix "-W[no]" h -> (Just (T.strip named), body)
+          | otherwise -> (Nothing, T.strip (h <> "\n" <> body))
+        Nothing -> (Nothing, msg)
 
 highlighting :: M.Map T.Text FilePath -> HighlightingInfo -> IM.IntMap Token
 highlighting modules info =

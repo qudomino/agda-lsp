@@ -117,6 +117,14 @@
           },
           "default": [],
           "markdownDescription": "Kinds of Agda's highlighting not to show as backgrounds, e.g. `[\"CatchallClause\"]`. A catch-all clause is one whose equation does not hold definitionally for every argument it matches."
+        },
+        "agda-lsp.agdaArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Command-line options for Agda, as for `agda` itself (the Emacs mode's `agda2-program-args`), e.g. `[\"--no-termination-check\"]`. Changing them checks every open document again."
         }
       }
     },

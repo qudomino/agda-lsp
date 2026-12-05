@@ -38,6 +38,7 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Language.LSP.Protocol.Lens qualified as L
@@ -49,12 +50,12 @@ import System.Directory (doesFileExist, withCurrentDirectory)
 import System.FilePath (takeDirectory)
 import System.Timeout (timeout)
 
-newtype Config = Config {cfgDebounce :: Int}
+data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
 
 parseSettings :: Config -> J.Value -> Either T.Text Config
 parseSettings old =
-  either (Left . T.pack) Right
-    . J.parseEither (J.withObject "agda-lsp" \o -> Config . fromMaybe (cfgDebounce old) <$> o J..:? "debounce")
+  either (Left . T.pack) Right . J.parseEither \v -> flip (J.withObject "agda-lsp") v \o ->
+    Config <$> (fromMaybe (cfgDebounce old) <$> o J..:? "debounce") <*> (fromMaybe (cfgAgdaArgs old) <$> o J..:? "agdaArgs")
 
 data Server = Server
   { srvSession :: Session
@@ -74,10 +75,14 @@ run = do
   srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty
   runServer
     ServerDefinition
-      { defaultConfig = Config 300
+      { defaultConfig = Config 300 []
       , configSection = "agda-lsp"
       , parseConfig = parseSettings
-      , onConfigChange = const (pure ())
+      , onConfigChange = \new -> do
+          old <- getConfig
+          when (cfgAgdaArgs new /= cfgAgdaArgs old) do
+            open <- liftIO (M.keys <$> readTVarIO (srvSnapshots srv))
+            mapM_ (schedule srv True) open
       , doInitialize = \env _ -> pure (Right env)
       , staticHandlers = const (handlers srv)
       , interpretHandler = \env -> Iso (runLspT env) liftIO
@@ -217,7 +222,7 @@ rescheduleImporters srv nuri = do
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
   forM_ (uriToFilePath (fromNormalizedUri nuri)) \file ->
     forM_ (M.toList snaps) \(u, s) ->
-      when (u /= nuri && file `elem` M.elems (snapModuleFiles s)) (schedule srv True u)
+      when (u /= nuri && Set.member file (snapImports s)) (schedule srv True u)
 
 closed :: Server -> Uri -> Lsp ()
 closed srv uri = do
@@ -241,9 +246,10 @@ check srv nuri = do
     previous <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
     env <- getLspEnv
     let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
+    args <- cfgAgdaArgs <$> getConfig
     result <- liftIO $ case previous of
-      Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) file version text previous)
-      Just _ -> synchronous (checkText (srvSession srv) file version text previous)
+      Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
+      Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
     case result of
       Left e -> publish uri (Just version) [internalError e]
@@ -263,10 +269,10 @@ check srv nuri = do
     internalError e =
       Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
 
-checkText :: Session -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
-checkText session file version text previous = inDocument session file do
+checkText :: Session -> [String] -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
+checkText session args file version text previous = inDocument session file do
   _ <- takeHighlighting session
-  r <- loadText file text
+  r <- loadText args file text
   case r of
     Right result -> do
       _ <- takeResponses session
@@ -343,7 +349,7 @@ diagnostic s d =
   Diagnostic
     (maybe (Range (Position 0 0) (Position 0 0)) (\(a, b) -> rangeOfOffsets (snapText s) a (max b a)) (diagRange d))
     (Just case diagSeverity d of SevError -> DiagnosticSeverity_Error; SevWarning -> DiagnosticSeverity_Warning; SevInfo -> DiagnosticSeverity_Information)
-    Nothing
+    (InR <$> diagCode d)
     Nothing
     (Just "agda")
     (diagMessage d)

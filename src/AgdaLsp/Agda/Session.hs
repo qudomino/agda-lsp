@@ -15,7 +15,7 @@ import Agda.Compiler.Builtin (builtinBackends)
 import Agda.Interaction.Base
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Imports (CheckResult, Source (..), pattern TypeCheck, typeCheckMain)
-import Agda.Interaction.FindFile (rootNameModule)
+import Agda.Interaction.FindFile (rootNameModule, toIFile)
 import Agda.Interaction.InteractionTop (independent, runInteraction, sortInteractionPoints)
 import Agda.Interaction.Options
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
@@ -34,7 +34,11 @@ import Agda.Utils.Time (getClockTime)
 import Agda.Utils.WithDefault (lensKeepDefault)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM (newTChanIO, newTVarIO)
-import Control.Exception (onException)
+import Control.Exception (IOException, onException, try)
+import Control.Monad (when)
+import Control.Monad.Except (throwError)
+import Data.ByteString qualified as BS
+import Data.Text.IO qualified as TIO
 import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets, lift, modify, runStateT)
@@ -43,7 +47,7 @@ import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
-import System.Directory (doesFileExist, getModificationTime)
+import System.Directory (doesFileExist, getModificationTime, removeFile)
 
 data Session = Session
   { sesLock :: MVar ()
@@ -105,44 +109,59 @@ inDocument s file act = withMVar (sesLock s) \_ -> do
 forget :: Session -> FilePath -> IO ()
 forget s file = withMVar (sesLock s) \_ -> modifyIORef' (sesSaved s) (M.delete file)
 
-loadText :: FilePath -> T.Text -> CommandM (Either TCErr CheckResult)
-loadText file text = do
+loadText :: [String] -> FilePath -> T.Text -> CommandM (Either TCErr CheckResult)
+loadText args file text = do
   modify \st -> st {theInteractionPoints = [], theCurrentFile = Nothing}
   fp <- liftIO (absolute file)
   modify \st -> st {theCurrentFilePath = Just fp}
   lift resetState
   opts0 <- gets optionsOnReload
-  checked <- lift ((Right <$> checkText fp opts0 text) `catchError` (pure . Left))
+  checked <- lift ((Right <$> checkText args fp opts0 text) `catchError` (pure . Left))
   case checked of
     Left err -> pure (Left err)
     Right (name, ok) -> do
       is <- lift (sortInteractionPoints =<< getInteractionPoints)
       stamp <- liftIO (stampOf (filePath fp))
-      modify \st -> st {theInteractionPoints = is, theCurrentFile = Just (CurrentFile fp name [] stamp)}
+      modify \st -> st {theInteractionPoints = is, theCurrentFile = Just (CurrentFile fp name args stamp)}
       pure (Right ok)
   where
     stampOf f = do
       exists <- doesFileExist f
       if exists then getModificationTime f else getClockTime
 
-checkText :: AbsolutePath -> CommandLineOptions -> T.Text -> TCM (TopLevelModuleName, CheckResult)
-checkText fp opts0 text = do
+checkText :: [String] -> AbsolutePath -> CommandLineOptions -> T.Text -> TCM (TopLevelModuleName, CheckResult)
+checkText args fp opts0 text = do
   sf <- srcFromPath fp
-  src <- parseSourceText fp sf text
-  warnings <- useTC stTCWarnings
-  backends <- useSession lensBackends
-  let (z, warns) = runOptM (parseBackendOptions backends [] opts0)
-  mapM_ (warning . OptionWarning) warns
-  case z of
-    Left err -> typeError (OptionError err)
-    Right (_, opts) -> do
-      opts' <- addTrustedExecutables opts
-      let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
-          root = projectRoot fp (srcModuleName src)
-      setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts')
-  modifyTCLens stTCWarnings (Set.union warnings)
-  ok <- typeCheckMain TypeCheck src
-  pure (srcModuleName src, ok)
+  iface <- filePath <$> toIFile sf
+  onDisk <- liftIO (either (const Nothing) Just <$> (try (TIO.readFile (filePath fp)) :: IO (Either IOException T.Text)))
+  previous <- liftIO (readIfPresent iface)
+  let restore = when (onDisk /= Just text) (liftIO (putBack iface previous))
+  (check sf `catchError` \e -> restore >> throwError e) <* restore
+  where
+    readIfPresent f = do
+      exists <- doesFileExist f
+      if exists then Just <$> BS.readFile f else pure Nothing
+    putBack f = \case
+      Just bytes -> BS.writeFile f bytes
+      Nothing -> do
+        exists <- doesFileExist f
+        when exists (removeFile f)
+    check sf = do
+      src <- parseSourceText fp sf text
+      warnings <- useTC stTCWarnings
+      backends <- useSession lensBackends
+      let (z, warns) = runOptM (parseBackendOptions backends args opts0)
+      mapM_ (warning . OptionWarning) warns
+      case z of
+        Left err -> typeError (OptionError err)
+        Right (_, opts) -> do
+          opts' <- addTrustedExecutables opts
+          let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
+              root = projectRoot fp (srcModuleName src)
+          setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts')
+      modifyTCLens stTCWarnings (Set.union warnings)
+      ok <- typeCheckMain TypeCheck src
+      pure (srcModuleName src, ok)
 
 -- | 'Agda.Interaction.Imports.parseSource', with the text given instead of
 --   read from the file.

@@ -3,7 +3,7 @@
 module Main (main) where
 
 import Control.Lens ((^.), (^..), (^?))
-import Control.Applicative.Combinators (skipManyTill)
+import Control.Applicative.Combinators (manyTill, skipManyTill)
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_)
 import Data.Time (diffUTCTime, getCurrentTime)
@@ -18,6 +18,7 @@ import Data.Proxy (Proxy (..))
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Text.Encoding qualified as TE
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Language.LSP.Protocol.Lens qualified as L
 import Language.LSP.Protocol.Message
@@ -80,6 +81,11 @@ run doc pos cmd extra = do
     Right (InL v) -> pure v
     other -> fail (show other)
 
+publishedUri :: FromServerMessage -> [T.Text]
+publishedUri = \case
+  FromServerMess SMethod_TextDocumentPublishDiagnostics n -> [getUri (n ^. L.params . L.uri)]
+  _ -> []
+
 rendered :: J.Value -> String
 rendered = T.unpack . TE.decodeUtf8 . BL.toStrict . J.encode
 
@@ -104,6 +110,8 @@ tests root =
           d : _ -> liftIO do
             assertEqual "error start" (positionOf "zeroo" text) (d ^. L.range . L.start)
             assertBool ("message names the identifier: " <> show (d ^. L.message)) ("zeroo" `T.isInfixOf` (d ^. L.message))
+            assertBool ("no location before the message: " <> show (d ^. L.message)) (not ("/" `T.isPrefixOf` (d ^. L.message)))
+            assertEqual "code" (Just (InR "NotInScope")) (d ^. L.code)
           [] -> liftIO (assertFailure ("expected an error, got " <> show diags))
     , testCase "the editor's unsaved text is checked, not the file" $ session root do
         liftIO (TIO.writeFile (root </> "Scratch.agda") "module Scratch where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
@@ -225,6 +233,31 @@ tests root =
         case defs of
           InL (Definition (InR [Location _ range])) -> liftIO $ assertEqual "definition of fib" (Position 6 0) (range ^. L.start)
           other -> liftIO (assertFailure (show other))
+    , testCase "saving a module checks again only the open modules importing it" $ session root do
+        (_, _) <- openChecked "Nat.agda"
+        (_, _) <- openChecked "Goals.agda"
+        (_, _) <- openChecked "Slow.agda"
+        warn <- openDoc "Warn.agda" agda
+        _ <- waitForDiagnostics
+        sendNotification SMethod_TextDocumentDidSave (DidSaveTextDocumentParams warn Nothing)
+        let natUri = filePathToUri (root </> "Nat.agda")
+        natDoc <- pure (TextDocumentIdentifier natUri)
+        sendNotification SMethod_TextDocumentDidSave (DidSaveTextDocumentParams natDoc Nothing)
+        liftIO (threadDelay 1500000)
+        goalsDoc <- pure (TextDocumentIdentifier (filePathToUri (root </> "Goals.agda")))
+        rid <- sendRequest SMethod_TextDocumentHover (HoverParams goalsDoc (Position 0 0) Nothing)
+        msgs <- manyTill anyMessage (responseForId SMethod_TextDocumentHover rid)
+        let published = concatMap publishedUri msgs
+        liftIO $ assertBool (show published) (any ("Goals.agda" `T.isSuffixOf`) published && not (any ("Slow.agda" `T.isSuffixOf`) published))
+    , testCase "unsaved text leaves the module's interface file as it was" $ session root do
+        liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
+        (doc, _) <- openChecked "Iface.agda"
+        let ifile = root </> "_build" </> "2.9.0" </> "agda" </> "Iface.agdai"
+        before <- liftIO (BS.readFile ifile)
+        changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = suc zero\n"))]
+        _ <- waitForDiagnostics
+        after <- liftIO (BS.readFile ifile)
+        liftIO $ assertBool "interface unchanged" (before == after)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

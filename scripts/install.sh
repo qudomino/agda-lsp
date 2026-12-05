@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+# Agda records the git commit of the directory it is compiled in, and cabal
+# unpacks Hackage packages under the build directory, inside this repository.
+export GIT_CEILING_DIRECTORIES="$PWD"
 
 agda=""
 extension=1

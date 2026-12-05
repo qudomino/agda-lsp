@@ -36,7 +36,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
-import Data.List (sortOn)
+import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Proxy (Proxy (..))
@@ -574,7 +574,7 @@ hoverParts s probed off = case goalAt s off of
       ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
       , Prose ("**Goal** ?" <> T.pack (show (goalId g)))
           : Code [("", Just (goalType g))]
-          : [Code [(x <> " : ", Just ty)] | not (null (goalContext' g)), (x, ty) <- goalContext' g]
+          : [Code (intercalate [("\n", Nothing)] [[(x <> " : ", Just ty)] | (x, ty) <- goalContext' g]) | not (null (goalContext' g))]
       )
   Nothing -> do
     t <- tokenAt s off

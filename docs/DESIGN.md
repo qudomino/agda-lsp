@@ -40,9 +40,17 @@ checked again at once and the open documents importing it after a debounce,
 and a changed library file checks every open document again. Without watching,
 saving in the editor does the same.
 
-Cancelling a check (a newer change arrived) interrupts the worker with an
-asynchronous exception and restores the state saved before the check, as
-Agda's own abort does.
+Every check goes through one registry of checks, one per document, so that a
+newer change, an abort or closing the document cancels it. Cancelling a check
+interrupts the worker with an asynchronous exception and restores the state
+saved before the check, as Agda's own abort does; the interface file of a
+module checked with unsaved text is put back however the check ends. Load and
+goal commands wait for the document's check instead of starting their own.
+
+Other work on the Agda session (the panel's goal and goal list, name lookups,
+and the hover's type probe) runs as the latest job of its kind: a newer job of
+the same kind, a scheduled check, an abort or closing the document cancels it,
+so such work never queues behind a long check. Shutdown stops all work.
 
 Each open document has its own saved `(TCState, CommandState)`. A goal command
 on document A after a check of document B restores A's state instead of
@@ -53,7 +61,14 @@ re-checking A.
 A snapshot is computed in the worker right after a check, while the state is
 valid, and holds plain data. Requests that only read (hover, definition,
 references, semantic tokens, symbols, completion, the goals panel) are answered
-from the latest snapshot without waiting for the worker.
+from the snapshot of the document's current text. While a check of the document
+is pending they wait until a second after it started; after that, or after an
+aborted or failed check, they are answered from the last snapshot moved onto
+the current text. The moves come from the editor's content changes, chained
+from version to version; when those do not cover the change, from comparing the
+two texts. A start and an end of a range move differently at an insertion
+point, since inserted text comes after what ends there and before what starts
+there. The goals result says when it describes an older text.
 
 - **Text**: the checked text, for converting Agda's positions (1-based code
   point offsets) to LSP positions (0-based, UTF-16 code units). Agda sources
@@ -101,7 +116,8 @@ from the latest snapshot without waiting for the worker.
 | `agda.run` command | every command of Agda's Emacs mode (below) |
 | `agda/goals` request | goals of a document and the goal under the cursor, for the panel |
 | `agda/goal` request | type and context of the goal under the cursor, for the panel |
-| `agda/abort` request | cancels the running check or command |
+| `agda/abort` request | cancels the running checks, commands and jobs |
+| `agda/location` request | the current place of a definition site that the panel shows |
 | `agda/checked` notification | sent after each check, so the panel can refresh |
 | `agda/progress` notification | Agda's running messages during a check (`Checking M (file).`), with the document version, then `done` when the check ends for any reason |
 | `agda/display` notification | what a command displays, as Agda's JSON interaction mode encodes it |
@@ -114,7 +130,13 @@ state, so its behaviour is Agda's. The server only supplies the goal, its range
 and the text in the hole, and turns the responses into edits
 (`Resp_GiveAction`, `Resp_MakeCase` for functions and extended lambdas,
 `Resp_SolveAll`, `Resp_Mimer`) and displays (everything else, encoded with
-`Agda.Interaction.JSONTop`).
+`Agda.Interaction.JSONTop`). As in the Emacs mode, the solutions of solve and
+auto are given to their goals, so that Agda decides on parentheses; case split
+replaces the clause's left- and right-hand sides, whose range Agda records for
+the interaction point, and keeps its where declarations. Compile reads the file
+from disk, so it refuses unsaved text (the extension saves first), and runs on
+a copy of the document's command state in Agda's interaction mode, in which the
+backends place their output under the project root.
 
 | Emacs mode | Command | Interaction |
 |---|---|---|

@@ -1,0 +1,2 @@
+package agda-lsp
+  flags: +agda-2-9-dev

@@ -5,6 +5,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { Decorations } from "./decorations";
 import { GoalView, Goals, isAgda } from "./panel";
+import { codeHtml, HoverSegment } from "./hoverHtml";
 import { agdaStyles, Style } from "./themeColours";
 import { ancestors, findVersionFile, idOf, installedServers, resolve, Server, Settings, versionFileName } from "./versions";
 
@@ -79,12 +80,6 @@ function watchVersionFiles(): void {
   });
 }
 
-interface HoverSegment {
-  text: string;
-  type?: string;
-  modifiers?: string[];
-}
-
 interface RichHover {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
   parts: ({ text: string } | { code: HoverSegment[] })[];
@@ -97,8 +92,6 @@ function hoverStyles(): Promise<Record<string, Style>> {
   return styles;
 }
 
-const html = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
-
 async function richHover(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
   const c = client;
   if (!c?.isRunning()) return undefined;
@@ -107,8 +100,6 @@ async function richHover(document: vscode.TextDocument, position: vscode.Positio
     .catch(() => null);
   if (!rich) return undefined;
   const palette = await hoverStyles();
-  const styleOf = (segment: HoverSegment) =>
-    segment.type ? ((segment.modifiers ?? []).map((m) => palette[`${segment.type}.${m}`]).find((x) => x) ?? palette[segment.type]) : undefined;
   const markdown = new vscode.MarkdownString();
   markdown.supportHtml = true;
   for (const part of rich.parts) {
@@ -116,17 +107,7 @@ async function richHover(document: vscode.TextDocument, position: vscode.Positio
       markdown.appendMarkdown(`${part.text}\n\n`);
       continue;
     }
-    const code = part.code
-      .map((segment) => {
-        let text = html(segment.text).replace(/\n/g, "<br>");
-        const style = styleOf(segment);
-        if (style?.colour && /^#[0-9a-fA-F]{3,8}$/.test(style.colour)) text = `<span style="color:${style.colour};">${text}</span>`;
-        if (style?.bold) text = `<b>${text}</b>`;
-        if (style?.italic) text = `<i>${text}</i>`;
-        return text;
-      })
-      .join("");
-    markdown.appendMarkdown(`<code>${code}</code>\n\n`);
+    markdown.appendMarkdown(`${codeHtml(part.code, palette)}\n\n`);
   }
   return new vscode.Hover(markdown, c.protocol2CodeConverter.asRange(rich.range));
 }

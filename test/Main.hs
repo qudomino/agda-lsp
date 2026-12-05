@@ -89,6 +89,29 @@ publishedUri = \case
 rendered :: J.Value -> String
 rendered = T.unpack . TE.decodeUtf8 . BL.toStrict . J.encode
 
+openSlowCheck :: Session TextDocumentIdentifier
+openSlowCheck = do
+  root <- liftIO (getTemporaryDirectory >>= canonicalizePath)
+  stamp <- liftIO getCurrentTime
+  let file = root </> "agda-lsp-tests" </> "Slower.agda"
+  liftIO . TIO.writeFile file . T.unlines $
+    [ "module Slower where"
+    , ""
+    , "open import Agda.Builtin.Nat"
+    , "open import Agda.Builtin.Equality"
+    , ""
+    , "fib : Nat → Nat"
+    , "fib zero = zero"
+    , "fib (suc zero) = suc zero"
+    , "fib (suc (suc n)) = fib n + fib (suc n)"
+    , ""
+    , "slow : fib 40 ≡ 102334155"
+    , "slow = refl"
+    , ""
+    , "-- " <> T.pack (show stamp)
+    ]
+  openDoc "Slower.agda" agda
+
 recheck :: Session [Diagnostic]
 recheck = waitForDiagnostics
 
@@ -252,6 +275,30 @@ tests root =
         liftIO do
           assertBool ("hover took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 1)
           assertBool ("abort took " <> show (diffUTCTime t2 t1)) (diffUTCTime t2 t1 < 2)
+          assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
+    , testCase "aborting a check answers the requests waiting for it at once" $ session root do
+        doc <- openSlowCheck
+        liftIO (threadDelay 1000000)
+        _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        t0 <- liftIO getCurrentTime
+        _ <- getHover doc (Position 4 1)
+        goals <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) (J.object ["textDocument" .= doc])
+        t1 <- liftIO getCurrentTime
+        liftIO do
+          assertBool ("answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 2)
+          assertEqual "checking" (Just False) (either (const Nothing) (^? key "checking" . _Bool) (goals ^. L.result))
+    , testCase "a load can be aborted" $ session root do
+        doc <- openSlowCheck
+        liftIO (threadDelay 500000)
+        _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("load" :: T.Text)]]))
+        liftIO (threadDelay 1000000)
+        t0 <- liftIO getCurrentTime
+        _ <- sendRequest (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        out <- skipManyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand rid)
+        t1 <- liftIO getCurrentTime
+        liftIO do
+          assertBool ("abort took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 2)
           assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
     , testCase "after an edit, positions are answered for the new text" $ session root do
         (doc, _) <- openChecked "Slow.agda"

@@ -64,9 +64,8 @@ data Server = Server
   { srvSession :: Session
   , srvSnapshots :: TVar (M.Map NormalizedUri Snapshot)
   , srvGoalInfo :: TVar (M.Map NormalizedUri J.Value)
-  , srvSettled :: TVar (S.Set NormalizedUri)
-  , srvChecks :: MVar (M.Map NormalizedUri (Async ()))
-  , srvCommand :: MVar (Maybe (Async ()))
+  , srvChecks :: TVar (M.Map NormalizedUri (Async ()))
+  , srvCommands :: TVar (S.Set (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
@@ -77,7 +76,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -165,9 +164,8 @@ handlers srv =
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
-        settled <- liftIO (S.member (toNormalizedUri uri) <$> readTVarIO (srvSettled srv))
         case partial of
-          Just (ti, toks) | not settled -> respond (Right (InL (semanticTokens ti toks)))
+          Just (ti, toks) -> respond (Right (InL (semanticTokens ti toks)))
           _ -> fromSnapshot srv uri \found ->
             respond . Right $ maybe (InR Null) (\s -> InL (semanticTokens (snapText s) (snapTokens s))) found
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) \req respond ->
@@ -251,7 +249,7 @@ handlers srv =
         case J.parseEither goalsParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
           Right (uri, pos, rw) -> fromSnapshot srv uri \found -> do
-            checking <- liftIO (M.member (toNormalizedUri uri) <$> readMVar (srvChecks srv))
+            checking <- liftIO (M.member (toNormalizedUri uri) <$> readTVarIO (srvChecks srv))
             case (found, rw, uriToFilePath uri) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
                 outcome <- liftIO . try . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
@@ -320,15 +318,18 @@ schedule :: Server -> Bool -> NormalizedUri -> Lsp ()
 schedule srv now nuri = do
   env <- getLspEnv
   delay <- if now then pure 0 else cfgDebounce <$> getConfig
-  liftIO $ modifyMVar_ (srvChecks srv) \checks -> do
-    mapM_ cancel (M.lookup nuri checks)
+  liftIO do
+    start <- newEmptyMVar
     a <- async do
+      takeMVar start
       threadDelay (delay * 1000)
       runLspT env (check srv nuri)
-    _ <- forkIO do
+    previous <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.insert nuri a checks))
+    mapM_ cancel previous
+    putMVar start ()
+    void . forkIO $ do
       _ <- waitCatch a
-      modifyMVar_ (srvChecks srv) (pure . M.update (\b -> if a == b then Nothing else Just b) nuri)
-    pure (M.insert nuri a checks)
+      atomically (modifyTVar' (srvChecks srv) (M.update (\b -> if a == b then Nothing else Just b) nuri))
 
 changed :: Server -> NormalizedUri -> Lsp ()
 changed srv nuri = do
@@ -337,7 +338,7 @@ changed srv nuri = do
     let (move, _) = remapping (indexedText (snapText g)) (virtualFileText f)
      in remapSnapshot move (virtualFileVersion f) (virtualFileText f) g
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
-  pending <- liftIO (M.member nuri <$> readMVar (srvChecks srv))
+  pending <- liftIO (M.member nuri <$> readTVarIO (srvChecks srv))
   case (vf, M.lookup nuri snaps) of
     (Just f, Just s)
       | not pending
@@ -359,11 +360,11 @@ closed :: Server -> Uri -> Lsp ()
 closed srv uri = do
   let nuri = toNormalizedUri uri
   liftIO do
-    modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks)
+    running <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
+    mapM_ cancel running
     atomically do
       modifyTVar' (srvSnapshots srv) (M.delete nuri)
       modifyTVar' (srvGoalInfo srv) (M.delete nuri)
-      modifyTVar' (srvSettled srv) (S.delete nuri)
       modifyTVar' (srvGood srv) (M.delete nuri)
     mapM_ (forget (srvSession srv)) (uriToFilePath uri)
   publish uri Nothing []
@@ -395,18 +396,21 @@ check srv nuri = do
                 let (move, _) = remapping (indexedText (snapText g)) text
                  in checked {snapGoals = snapGoals (remapSnapshot move version text g), snapLastGood = True}
               _ -> checked
-        when (snapLoaded snap) (liftIO (atomically (modifyTVar' (srvGood srv) (M.insert nuri snap))))
-        liftIO $ atomically do
-          modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
-          modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
-        publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
+        superseded <- liftIO $ atomically do
+          stored <- M.lookup nuri <$> readTVar (srvSnapshots srv)
+          let newer = maybe False ((> version) . snapVersion) stored
+          unless newer do
+            when (snapLoaded snap) (modifyTVar' (srvGood srv) (M.insert nuri snap))
+            modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
+            modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
+          pure newer
+        unless superseded $ publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
         sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "loaded" .= snapLoaded snap])
         refreshTokens
         let ti = snapText snap
             questionMarks = [Edit (goalFrom g) (goalTo g) "{! !}" | g <- snapGoals snap, sliceOffsets ti (goalFrom g) (goalTo g) == "?"]
         current <- fmap virtualFileVersion <$> getVirtualFile nuri
         unless (null questionMarks || current /= Just version) (applyEdits uri version ti "Goals" questionMarks)
-  liftIO (atomically (modifyTVar' (srvSettled srv) (S.insert nuri)))
   where
     internalError e =
       Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
@@ -509,17 +513,17 @@ fromSnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 fromSnapshot srv uri k = do
   let nuri = toNormalizedUri uri
   wanted <- fmap virtualFileVersion <$> getVirtualFile nuri
-  let current snaps settled = case (M.lookup nuri snaps, wanted) of
+  let current snaps checks = case (M.lookup nuri snaps, wanted) of
         (Just s, Just v) | snapVersion s >= v -> Just (Just s)
         (Just s, Nothing) -> Just (Just s)
-        (Nothing, _) | S.member nuri settled -> Just Nothing
+        (found, _) | not (M.member nuri checks) -> Just found
         _ -> Nothing
-  now <- liftIO (current <$> readTVarIO (srvSnapshots srv) <*> readTVarIO (srvSettled srv))
+  now <- liftIO (current <$> readTVarIO (srvSnapshots srv) <*> readTVarIO (srvChecks srv))
   case now of
     Just found -> k found
     Nothing -> inBackground do
       found <- liftIO . timeout 30000000 . atomically $ do
-        r <- current <$> readTVar (srvSnapshots srv) <*> readTVar (srvSettled srv)
+        r <- current <$> readTVar (srvSnapshots srv) <*> readTVar (srvChecks srv)
         maybe retry pure r
       k (join found)
 
@@ -879,16 +883,11 @@ runCommand srv uri pos r = do
     (Nothing, _) -> failure ("unknown command " <> reqCommand r)
     (_, Nothing) -> failure "this document is not a file"
     (Just spec, Just file) -> do
-      snap <-
-        if reqCommand r == "load"
-          then do
-            liftIO (modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks))
-            check srv nuri
-            liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
-          else currentSnapshot srv nuri
+      snap <- checkedSnapshot srv nuri (reqCommand r == "load")
       case snap of
         Nothing -> failure "this document is not open"
-        Just s
+        Just Nothing -> failure "the check of this document was aborted; edit it or load it again"
+        Just (Just s)
           | reqCommand r == "load" -> display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s])
           | not (snapLoaded s || snapLastGood s) -> failure "the document has errors and has not been checked successfully yet"
           | otherwise -> do
@@ -949,28 +948,36 @@ applyEdits uri version ti label edits =
 
 runInBackground :: Server -> IO a -> IO (Either SomeException a)
 runInBackground srv act = do
-  a <- async act
-  modifyMVar_ (srvCommand srv) (const (pure (Just (void a))))
-  r <- waitCatch a
-  modifyMVar_ (srvCommand srv) (const (pure Nothing))
-  pure r
+  start <- newEmptyMVar
+  a <- async (takeMVar start >> act)
+  atomically (modifyTVar' (srvCommands srv) (S.insert (void a)))
+  putMVar start ()
+  waitCatch a <* atomically (modifyTVar' (srvCommands srv) (S.delete (void a)))
 
 abort :: Server -> Lsp ()
 abort srv = liftIO do
-  readMVar (srvCommand srv) >>= mapM_ cancel
-  modifyMVar_ (srvChecks srv) \checks -> M.empty <$ mapM_ cancel checks
+  commands <- atomically (swapTVar (srvCommands srv) S.empty)
+  checks <- atomically (swapTVar (srvChecks srv) M.empty)
+  mapM_ cancel commands
+  mapM_ cancel checks
 
-currentSnapshot :: Server -> NormalizedUri -> Lsp (Maybe Snapshot)
-currentSnapshot srv nuri = do
+-- | The snapshot of the document's current text, checking it first if it is
+--   out of date, or always when asked to; 'Just Nothing' when the check was
+--   aborted.
+checkedSnapshot :: Server -> NormalizedUri -> Bool -> Lsp (Maybe (Maybe Snapshot))
+checkedSnapshot srv nuri always = do
   vf <- getVirtualFile nuri
-  snaps <- liftIO (readTVarIO (srvSnapshots srv))
-  case (vf, M.lookup nuri snaps) of
-    (Nothing, _) -> pure Nothing
-    (Just f, Just s) | snapVersion s == virtualFileVersion f -> pure (Just s)
-    _ -> do
-      liftIO (modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks))
-      check srv nuri
-      liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+  forM vf \f -> do
+    let version = virtualFileVersion f
+    (stored, pending) <- liftIO $ atomically do
+      (,) <$> (M.lookup nuri <$> readTVar (srvSnapshots srv)) <*> (M.member nuri <$> readTVar (srvChecks srv))
+    let upToDate = maybe False ((>= version) . snapVersion) stored
+    when (not pending && (always || not upToDate)) (schedule srv True nuri)
+    liftIO $ atomically do
+      checks <- readTVar (srvChecks srv)
+      when (M.member nuri checks) retry
+      found <- M.lookup nuri <$> readTVar (srvSnapshots srv)
+      pure (mfilter ((>= version) . snapVersion) found)
 
 goalsParams :: J.Value -> J.Parser (Uri, Maybe Position, Maybe Rewrite)
 goalsParams = J.withObject "agda/goals" \o ->

@@ -139,8 +139,8 @@ holeContents t =
     Just inner -> T.strip inner
     Nothing -> ""
 
-editsOf :: TextIndex -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe T.Text) -> [Response] -> [Edit]
-editsOf ti goalOffsets sent = concatMap edit
+editsOf :: TextIndex -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe T.Text) -> [Response] -> [Edit]
+editsOf ti goalOffsets clauseOffsets sent = concatMap edit
   where
     edit = \case
       Resp_GiveAction (InteractionId n) result
@@ -158,39 +158,21 @@ editsOf ti goalOffsets sent = concatMap edit
       Resp_Mimer (InteractionId n) (Just str)
         | Just (from, to) <- goalOffsets n -> [Edit from to (parenthesise (T.pack str))]
       Resp_MakeCase (InteractionId n) variant clauses
-        | Just (from, to) <- goalOffsets n -> case variant of
-            Function -> [replaceLine from (map T.pack clauses)]
-            ExtendedLambda -> [replaceLambdaClause from to (map T.pack clauses)]
+        | Just (from, to) <- clauseOffsets n -> [replaceClause variant from to (map T.pack clauses)]
       _ -> []
 
     text = indexedText ti
-    charBefore i = if i >= 2 && i - 2 < T.length text then Just (T.index text (i - 2)) else Nothing
     lineStartOf off = off - T.length (T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off))
-    indentationOf lineStart = T.takeWhile (== ' ') (T.drop (lineStart - 1) text)
 
     parenthesise e = if T.any isSpace e then "(" <> e <> ")" else e
 
-    replaceLine off clauses =
-      let lineStart = lineStartOf off
-          indent = indentationOf lineStart
-          lineEnd = lineStart + T.length (T.takeWhile (/= '\n') (T.drop (lineStart - 1) text))
-       in Edit (lineStart + T.length indent) lineEnd (T.intercalate ("\n" <> indent) clauses)
-
-    replaceLambdaClause from to clauses =
+    replaceClause variant from to clauses =
       let lineStart = lineStartOf from
-          indent = indentationOf lineStart
-          firstCode = lineStart + T.length indent
-          back p depth
-            | charBefore p == Just ';' || depth < 0 || p <= firstCode = p
-            | otherwise =
-                let p' = p - 1
-                    depth' = case charBefore p' of
-                      Just '}' -> depth + 1
-                      Just '{' -> depth - 1
-                      _ -> depth
-                 in back p' depth'
-          start = back from (0 :: Int)
-          lambdaWhere = start == firstCode
-       in if lambdaWhere
-            then Edit start to (T.intercalate ("\n" <> indent) clauses)
-            else Edit start to (" " <> T.intercalate " ; " clauses)
+          before = sliceOffsets ti lineStart from
+          ownLine = T.all isSpace before
+          indent = if ownLine then before else T.replicate (T.length before) " "
+          separator = case variant of
+            Function -> "\n" <> indent
+            ExtendedLambda | ownLine -> "\n" <> indent
+            ExtendedLambda -> " ; "
+       in Edit from to (T.intercalate separator clauses)

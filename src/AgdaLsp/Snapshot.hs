@@ -15,6 +15,7 @@ module AgdaLsp.Snapshot
   , tokenAt
   , goalAt
   , boundType
+  , offsetsIn
   , remapSnapshot
   , editInsideGoal
   , goalContext
@@ -51,7 +52,6 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
-import Language.LSP.Protocol.Types (Position (..))
 import Agda.Syntax.Internal (Clause (..), Dom, Type, telToList, unDom)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
@@ -64,7 +64,7 @@ import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Foldable qualified as F

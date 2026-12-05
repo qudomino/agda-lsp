@@ -13,7 +13,8 @@ import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Aspect qualified as Asp
-import Agda.TypeChecking.Monad (InteractionPoint (..), getInteractionPoints, lookupInteractionPoint)
+import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), getInteractionPoints, lookupInteractionPoint)
+import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
@@ -644,7 +645,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
               ips <- getInteractionPoints
               hits <- fmap concat . forM ips $ \ii -> do
                 ip <- lookupInteractionPoint ii
-                pure [ii | Just (from, _) <- [offsetsIn' file (ipRange ip)], from == tokFrom u]
+                pure [ii | Just (from, _) <- [offsetsIn file (ipRange ip)], from == tokFrom u]
               case hits of
                 ii : _ -> do
                   ctx <- goalContext plainly file ii
@@ -660,13 +661,6 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
             pure ty
       _ -> pure Nothing
   _ -> pure Nothing
-  where
-    offsetsIn' file r = do
-      sp <- P.rStart r
-      f <- case P.rangeFile r of
-        Strict.Just rf -> Just (filePath (P.rangeFilePath rf))
-        Strict.Nothing -> Nothing
-      if f == file then Just (fromIntegral (P.posPos sp), ()) else Nothing
 
 data Part = Code [Piece] | Prose T.Text
 
@@ -960,7 +954,14 @@ computeModeOf = \case
   "UseShowInstance" -> UseShowInstance
   _ -> DefaultCompute
 
-data Ran = Ran (Either T.Text ()) [Response] [J.Value]
+-- | The extent of an interaction point's clause without its where
+--   declarations, which case split does not print again.
+clauseOffsets :: FilePath -> IPClause -> Maybe (Int, Int)
+clauseOffsets file = \case
+  IPClause {ipcClause = c} -> offsetsIn file (P.fuseRange (A.clauseLHS c) (A.clauseRHS c))
+  IPNoClause -> Nothing
+
+data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int))
 
 runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp J.Value
 runCommand srv uri pos r = do
@@ -989,23 +990,26 @@ runCommand srv uri pos r = do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
                   outcome <- liftIO . runInBackground srv . inDirectory . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
-                    range <- case goal of
-                      Just g -> lift (Just . ipRange <$> lookupInteractionPoint (InteractionId (goalId g)))
-                      Nothing -> pure Nothing
+                    (range, clause) <- case goal of
+                      Just g -> lift do
+                        ip <- lookupInteractionPoint (InteractionId (goalId g))
+                        pure (Just (ipRange ip), clauseOffsets file (ipClause ip))
+                      Nothing -> pure (Nothing, Nothing)
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
-                      Left msg -> pure (Ran (Left msg) [] [])
+                      Left msg -> pure (Ran (Left msg) [] [] Nothing)
                       Right cmd -> do
                         ran <- runInteractionCommand file cmd
                         rs <- takeResponses (srvSession srv)
                         encoded <- encodeDisplayed rs
-                        pure (Ran (if ran then Right () else Left "the document is not loaded") rs encoded)
+                        pure (Ran (if ran then Right () else Left "the document is not loaded") rs encoded clause)
                   case outcome of
                     Left e -> failure ("the command was aborted or failed: " <> T.pack (displayException e))
-                    Right (Ran (Left msg) _ _) -> failure msg
-                    Right (Ran (Right ()) responses encoded) -> do
+                    Right (Ran (Left msg) _ _ _) -> failure msg
+                    Right (Ran (Right ()) responses encoded clause) -> do
                       let goalOffsets n = (\g -> (goalFrom g, goalTo g)) <$> lookupGoal s n
                           sent n = if Just n == (goalId <$> goal) then Just input else Nothing
-                          edits = editsOf ti goalOffsets sent responses
+                          clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
+                          edits = editsOf ti goalOffsets clauseOf sent responses
                       unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)
                       display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "responses" .= encoded, "edited" .= not (null edits)])
   where

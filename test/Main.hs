@@ -637,6 +637,46 @@ tests root =
         session root (openChecked "CrC.agda" >> pure ())
         (_, out, err) <- readCreateProcessWithExitCode ((proc "agda-lsp" ["--agda", "CrC.agda"]) {cwd = Just root}) ""
         assertBool (out <> err) (not ("Checking CrC" `isInfixOf` out))
+    , testCase "case split replaces the whole clause, wherever its parts are" $ session root do
+        liftIO . TIO.writeFile (root </> "Split2.agda") . T.unlines $
+          [ "module Split2 where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , ""
+          , "h : Nat → Nat"
+          , "h x ="
+          , "  {! x !}"
+          , ""
+          , "record P : Set where"
+          , "  field"
+          , "    a b : Nat"
+          , ""
+          , "k : P → Nat"
+          , "k = λ { record { a = x ; b = y } → {! y !} }"
+          , ""
+          , "w : Nat → Nat"
+          , "w n = {! n !}"
+          , "  where"
+          , "  helper : Nat"
+          , "  helper = zero"
+          ]
+        (doc, _) <- openChecked "Split2.agda"
+        let splitAt needle = do
+              text <- documentContents doc
+              _ <- run doc (positionOf needle text) "makeCase" []
+              recheck
+        afterH <- splitAt "{! x !}"
+        afterK <- splitAt "{! y !}"
+        afterW <- splitAt "{! n !}"
+        after <- documentContents doc
+        let errors = filter ((== Just DiagnosticSeverity_Error) . (^. L.severity))
+        liftIO do
+          assertEqual "errors after splitting h" [] (map (^. L.message) (errors afterH))
+          assertEqual "errors after splitting k" [] (map (^. L.message) (errors afterK))
+          assertEqual "errors after splitting w" [] (map (^. L.message) (errors afterW))
+          assertBool (T.unpack after) ("h zero" `T.isInfixOf` after && not ("h x =" `T.isInfixOf` after))
+          assertBool (T.unpack after) ("b = zero" `T.isInfixOf` after && "b = (suc y)" `T.isInfixOf` after)
+          assertBool (T.unpack after) ("w zero" `T.isInfixOf` after && "helper = zero" `T.isInfixOf` after)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

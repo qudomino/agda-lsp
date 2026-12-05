@@ -1,0 +1,552 @@
+{
+  "name": "agda-lsp",
+  "displayName": "Agda (agda-lsp)",
+  "description": "Agda support through agda-lsp, a language server that type-checks in process",
+  "version": "0.1.0",
+  "publisher": "qudomino",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "agda",
+        "aliases": [
+          "Agda",
+          "agda"
+        ],
+        "extensions": [
+          ".agda",
+          ".lagda",
+          ".lagda.md",
+          ".lagda.tex",
+          ".lagda.rst",
+          ".lagda.org",
+          ".lagda.typ",
+          ".lagda.tree"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "agda",
+        "scopeName": "source.agda",
+        "path": "./syntaxes/agda.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[agda]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "configuration": {
+      "title": "Agda (agda-lsp)",
+      "properties": {
+        "agda-lsp.server.path": {
+          "type": "string",
+          "default": "agda-lsp",
+          "markdownDescription": "Path to the `agda-lsp` executable."
+        },
+        "agda-lsp.debounce": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "markdownDescription": "Milliseconds without edits after which a document is checked again."
+        },
+        "agda-lsp.rewrite": {
+          "type": "string",
+          "enum": [
+            "AsIs",
+            "Instantiated",
+            "HeadNormal",
+            "Simplified",
+            "Normalised"
+          ],
+          "default": "Simplified",
+          "markdownDescription": "How goals, contexts and inferred types are normalised, unless a command is given another normalisation."
+        },
+        "agda-lsp.computeMode": {
+          "type": "string",
+          "enum": [
+            "DefaultCompute",
+            "HeadCompute",
+            "IgnoreAbstract",
+            "UseShowInstance"
+          ],
+          "default": "DefaultCompute",
+          "markdownDescription": "How *Compute normal form* evaluates."
+        },
+        "agda-lsp.backend": {
+          "type": "string",
+          "default": "GHC",
+          "markdownDescription": "The backend *Compile* uses: `GHC`, `GHCNoMain`, `JS`, `LaTeX`, `QuickLaTeX`, `HTML`."
+        },
+        "agda-lsp.keybindings": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Use Agda's Emacs-mode key chords (`C-c C-l`, …) in Agda files."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "agda-lsp.load",
+        "title": "Load",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.metas",
+        "title": "Show goals",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.constraints",
+        "title": "Show constraints",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.solve",
+        "title": "Solve constraints",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.auto",
+        "title": "Auto",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.infer",
+        "title": "Infer type",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.compute",
+        "title": "Compute normal form",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.moduleContents",
+        "title": "Module contents",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.searchAbout",
+        "title": "Search about",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.whyInScope",
+        "title": "Why in scope",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.compile",
+        "title": "Compile",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.toggleImplicit",
+        "title": "Toggle display of implicit arguments",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.toggleIrrelevant",
+        "title": "Toggle display of irrelevant arguments",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.version",
+        "title": "Show Agda's version",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.give",
+        "title": "Give",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.refine",
+        "title": "Refine",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.intro",
+        "title": "Introduce",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.elaborateGive",
+        "title": "Elaborate and give",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.makeCase",
+        "title": "Case split",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.helperFunction",
+        "title": "Helper function type",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.goalType",
+        "title": "Goal type",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.context",
+        "title": "Context",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.goalTypeContext",
+        "title": "Goal type and context",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.goalTypeContextInfer",
+        "title": "Goal type, context and inferred type",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.goalTypeContextCheck",
+        "title": "Goal type, context and checked type",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.nextGoal",
+        "title": "Next goal",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.previousGoal",
+        "title": "Previous goal",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.abort",
+        "title": "Abort",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.restart",
+        "title": "Restart the language server",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.showPanel",
+        "title": "Show the goals panel",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.setRewrite",
+        "title": "Set normalisation",
+        "category": "Agda"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "agda-lsp.load",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.metas",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.constraints",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.solve",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.auto",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.infer",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.compute",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.moduleContents",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.searchAbout",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.whyInScope",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.compile",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.toggleImplicit",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.toggleIrrelevant",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.version",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.give",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.refine",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.intro",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.elaborateGive",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.makeCase",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.helperFunction",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.goalType",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.context",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.goalTypeContext",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.goalTypeContextInfer",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.goalTypeContextCheck",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.nextGoal",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.previousGoal",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.abort",
+          "when": "editorLangId == agda"
+        },
+        {
+          "command": "agda-lsp.setRewrite",
+          "when": "editorLangId == agda"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "agda-lsp.load",
+        "key": "ctrl+c ctrl+l",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.metas",
+        "key": "ctrl+c ctrl+shift+/",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.constraints",
+        "key": "ctrl+c ctrl+=",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.solve",
+        "key": "ctrl+c ctrl+s",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.auto",
+        "key": "ctrl+c ctrl+a",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.infer",
+        "key": "ctrl+c ctrl+d",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.compute",
+        "key": "ctrl+c ctrl+n",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.moduleContents",
+        "key": "ctrl+c ctrl+o",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.searchAbout",
+        "key": "ctrl+c ctrl+z",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.whyInScope",
+        "key": "ctrl+c ctrl+w",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.compile",
+        "key": "ctrl+c ctrl+x ctrl+c",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.toggleImplicit",
+        "key": "ctrl+c ctrl+x ctrl+h",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.toggleIrrelevant",
+        "key": "ctrl+c ctrl+x ctrl+i",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.give",
+        "key": "ctrl+c ctrl+space",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.refine",
+        "key": "ctrl+c ctrl+r",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.elaborateGive",
+        "key": "ctrl+c ctrl+m",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.makeCase",
+        "key": "ctrl+c ctrl+c",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.helperFunction",
+        "key": "ctrl+c ctrl+h",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.goalType",
+        "key": "ctrl+c ctrl+t",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.context",
+        "key": "ctrl+c ctrl+e",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.goalTypeContext",
+        "key": "ctrl+c ctrl+,",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.goalTypeContextInfer",
+        "key": "ctrl+c ctrl+.",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.goalTypeContextCheck",
+        "key": "ctrl+c ctrl+;",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.nextGoal",
+        "key": "ctrl+c ctrl+f",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.previousGoal",
+        "key": "ctrl+c ctrl+b",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.abort",
+        "key": "ctrl+c ctrl+x ctrl+a",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.restart",
+        "key": "ctrl+c ctrl+x ctrl+r",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      },
+      {
+        "command": "agda-lsp.setRewrite",
+        "key": "ctrl+c ctrl+x ctrl+n",
+        "when": "editorTextFocus && editorLangId == agda && config.agda-lsp.keybindings"
+      }
+    ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "agda-lsp",
+          "title": "Agda",
+          "icon": "media/agda.svg"
+        }
+      ]
+    },
+    "views": {
+      "agda-lsp": [
+        {
+          "type": "webview",
+          "id": "agda-lsp.goals",
+          "name": "Goals"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.106.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

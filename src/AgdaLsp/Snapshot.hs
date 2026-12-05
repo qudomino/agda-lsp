@@ -144,27 +144,27 @@ tokenAt s off = case IM.lookupLE off (snapTokens s) of
   Just (_, t) | off < tokTo t -> Just t
   _ -> Nothing
 
-remapSnapshot :: (Int -> Maybe Int) -> Int32 -> T.Text -> Snapshot -> Snapshot
+remapSnapshot :: Move -> Int32 -> T.Text -> Snapshot -> Snapshot
 remapSnapshot move version text s =
   s
     { snapVersion = version
     , snapText = indexText text
     , snapTokens = IM.fromList [(tokFrom t', t') | t <- IM.elems (snapTokens s), Just t' <- [token t]]
     , snapNames = M.fromList [(site d, n) | (d, n) <- M.toList (snapNames s)]
-    , snapGoals = [g {goalFrom = a, goalTo = b} | g <- snapGoals s, Just a <- [move (goalFrom g)], Just b <- [move (goalTo g)]]
-    , snapDiagnostics = [d {diagRange = r} | d <- snapDiagnostics s, Just r <- [traverse both (diagRange d)]]
+    , snapGoals = [g {goalFrom = a, goalTo = b} | g <- snapGoals s, Just (a, b) <- [range (goalFrom g, goalTo g)]]
+    , snapDiagnostics = [d {diagRange = r} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
-    , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just a <- [move f], Just b <- [move t]]
+    , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
     }
   where
+    range = moveRange move
     here d = dsFile d == Just (snapFile s)
-    site d = if here d then maybe d (\p -> d {dsPos = p}) (move (dsPos d)) else d
-    both (a, b) = (,) <$> move a <*> move b
+    site d = if here d then maybe d (\p -> d {dsPos = p}) (moveStart move (dsPos d)) else d
     token t = do
-      (a, b) <- both (tokFrom t, tokTo t)
+      (a, b) <- range (tokFrom t, tokTo t)
       Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
     symbol sym = do
-      (a, b) <- both (symFrom sym, symTo sym)
+      (a, b) <- range (symFrom sym, symTo sym)
       Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
 
 editInsideGoal :: Int32 -> T.Text -> Snapshot -> Maybe Snapshot
@@ -173,8 +173,7 @@ editInsideGoal version text s = do
   g <- case [g | g <- snapGoals s, goalFrom g + 2 <= from, to <= goalTo g - 2] of
     g : _ -> Just g
     [] -> Nothing
-  a <- move (goalFrom g)
-  b <- move (goalTo g)
+  (a, b) <- moveRange move (goalFrom g, goalTo g)
   let hole = T.take (b - a) (T.drop (a - 1) text)
       inner = T.drop 2 (T.dropEnd 2 hole)
   if "{!" `T.isPrefixOf` hole && "!}" `T.isSuffixOf` hole && not ("{!" `T.isInfixOf` inner) && not ("!}" `T.isInfixOf` inner)

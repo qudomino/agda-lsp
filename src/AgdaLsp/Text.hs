@@ -12,9 +12,15 @@ module AgdaLsp.Text
   , lineText
   , lineCount
   , utf16Length
+  , Move (..)
+  , moveRange
   , remapping
+  , replacement
+  , andThen
+  , applyChanges
   ) where
 
+import Control.Monad ((>=>))
 import Data.Char (ord)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
@@ -75,15 +81,55 @@ rangeOfOffsets ti from to = Range (offsetToPosition ti from) (offsetToPosition t
 sliceOffsets :: TextIndex -> Int -> Int -> T.Text
 sliceOffsets ti from to = T.take (to - from) (T.drop (from - 1) (tiText ti))
 
-remapping :: T.Text -> T.Text -> (Int -> Maybe Int, (Int, Int))
+-- | Moves offsets of the old text to the new one, which differs from it in
+--   one region; offsets inside that region have no counterpart. Text
+--   inserted at an offset comes before what starts there and after what
+--   ends there, so starts and (exclusive) ends are moved differently.
+data Move = Move {moveStart :: Int -> Maybe Int, moveEnd :: Int -> Maybe Int}
+
+moveRange :: Move -> (Int, Int) -> Maybe (Int, Int)
+moveRange m (from, to) = do
+  a <- moveStart m from
+  b <- moveEnd m to
+  Just (a, max a b)
+
+remapping :: T.Text -> T.Text -> (Move, (Int, Int))
 remapping old new =
   let common a b = length (takeWhile id (zipWith (==) (T.unpack a) (T.unpack b)))
       p = common old new
       q = minimum [T.length old - p, T.length new - p, common (T.reverse old) (T.reverse new)]
       oldEnd = T.length old - q
-      delta = T.length new - T.length old
-      move off
-        | off <= p + 1 = Just off
-        | off > oldEnd = Just (off + delta)
-        | otherwise = Nothing
-   in (move, (p + 1, oldEnd + 1))
+   in (replacement (p + 1) (oldEnd + 1) (T.length new - T.length old + oldEnd - p), (p + 1, oldEnd + 1))
+
+-- | The move of replacing the text from offset @from@ up to @to@ (exclusive)
+--   by @len@ characters.
+replacement :: Int -> Int -> Int -> Move
+replacement from to len = Move start end
+  where
+    delta = len - (to - from)
+    start off
+      | off < from = Just off
+      | off >= to = Just (off + delta)
+      | otherwise = Nothing
+    end off
+      | off <= from = Just off
+      | off > to = Just (off + delta)
+      | otherwise = Nothing
+
+-- | The first move, then the second.
+andThen :: Move -> Move -> Move
+andThen a b = Move (moveStart a >=> moveStart b) (moveEnd a >=> moveEnd b)
+
+-- | Applies an editor's content changes (ranges in the text as each previous
+--   change left it) to a text, with the move from the old text to the new.
+applyChanges :: T.Text -> [Either (Position, Position, T.Text) T.Text] -> (T.Text, Move)
+applyChanges = go (Move Just Just)
+  where
+    go move text [] = (text, move)
+    go move text (Right whole : rest) = go (move `andThen` fst (remapping text whole)) whole rest
+    go move text (Left (from, to, new) : rest) =
+      let ti = indexText text
+          a = positionToOffset ti from
+          b = max a (positionToOffset ti to)
+          text' = T.take (a - 1) text <> new <> T.drop (b - 1) text
+       in go (move `andThen` replacement a b (T.length new)) text' rest

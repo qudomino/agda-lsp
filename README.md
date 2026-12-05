@@ -56,6 +56,37 @@ that both use the same interface files:
 printf '#!/bin/sh\nexec agda-lsp --agda "$@"\n' > ~/.local/bin/agda && chmod +x ~/.local/bin/agda
 ```
 
+### Several Agda versions
+
+A server links one Agda, and only that Agda's interface files are
+compatible with it. To build one for another Agda, give its commit:
+
+```sh
+scripts/install.sh --agda bb9e13d     # installs ~/.local/bin/agda-lsp-bb9e13d
+scripts/test.sh --agda bb9e13d        # runs the tests against it
+```
+
+The commit is checked out under `~/.cache/agda-lsp/agda-COMMIT` and built
+there. Differences in Agda's API between versions are in
+`AgdaLsp.Agda.Compat`, with one implementation per version in `compat/`,
+selected by a cabal flag that `compat/agda-COMMIT.project` sets.
+
+In VS Code, `agda-lsp.agda` names the `agda` executable whose Agda the
+server should match: the extension starts `agda-lsp-COMMIT` for the commit
+that `agda --version` reports and gives it that Agda's data directory
+(`agda --print-agda-data-dir`), so both read and write the same interface
+files. If that executable reports the wrong commit, set
+`agda-lsp.agdaVersion` to the right one. The status bar shows the version
+in use; **Agda: Choose Agda version** switches it, and offers to build a
+missing server when `agda-lsp.sourceDirectory` names this repository.
+
+Agda records its commit only when the module holding it is compiled, so an
+incrementally rebuilt Agda can report an older commit than it was built
+from. The interface version tells them apart: it is the third field of an
+`.agdai` file's header (bytes 16 to 23, little-endian), and
+`currentInterfaceVersion` in `src/full/Agda/TypeChecking/Serialise.hs` of
+each commit.
+
 ## VS Code
 
 ```sh

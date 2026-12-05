@@ -683,11 +683,13 @@
     "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --tsconfig=tsconfig.webview.json --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --skip-license",
-    "test": "npm run compile && node test/panel.test.mjs"
+    "test": "npm run compile && node test/panel.test.mjs",
+    "test:e2e": "npm run compile && node test/e2e/run.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.106.0",
+    "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.2.0",
     "esbuild": "^0.24.2",
     "happy-dom": "^15.11.7",

@@ -1,0 +1,134 @@
+const vscode = require("vscode");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+const workspace = process.env.AGDA_LSP_WORKSPACE;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(what, f, timeout = 30000) {
+  const end = Date.now() + timeout;
+  let last;
+  while (Date.now() < end) {
+    try {
+      last = await f();
+      if (last) return last;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(200);
+  }
+  throw new Error(`timed out waiting for ${what}: ${last instanceof Error ? last.message : JSON.stringify(last)}`);
+}
+
+function positionOf(document, needle, extra = 0) {
+  const index = document.getText().indexOf(needle);
+  assert.ok(index >= 0, `${needle} in ${document.fileName}`);
+  return document.positionAt(index + extra);
+}
+
+async function hoverText(document, position) {
+  const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", document.uri, position);
+  return hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
+}
+
+async function open(name) {
+  const document = await vscode.workspace.openTextDocument(path.join(workspace, name));
+  const editor = await vscode.window.showTextDocument(document);
+  return { document, editor };
+}
+
+const results = [];
+async function check(name, f) {
+  try {
+    await f();
+    results.push(`ok   ${name}`);
+  } catch (e) {
+    results.push(`FAIL ${name}: ${e.message}`);
+  }
+}
+
+exports.run = async function () {
+  const extension = vscode.extensions.getExtension("qudomino.agda-lsp");
+  const { document: goals, editor } = await open("Goals.agda");
+  const api = await extension.activate();
+
+  await check("semantic tokens reach the editor", async () => {
+    const tokens = await waitFor("semantic tokens", async () => {
+      const t = await vscode.commands.executeCommand("vscode.provideDocumentSemanticTokens", goals.uri);
+      return t && t.data.length > 0 ? t : undefined;
+    });
+    assert.ok(tokens.data.length >= 5 * 20, `${tokens.data.length / 5} tokens`);
+    const legend = await vscode.commands.executeCommand("vscode.provideDocumentSemanticTokensLegend", goals.uri);
+    for (const m of ["postulate", "primitive", "coinductive", "generalizable"]) assert.ok(legend.tokenModifiers.includes(m), m);
+  });
+
+  await check("? becomes {! !} in the editor", async () => {
+    await waitFor("{! !} for pred", () => goals.getText().includes("pred n = {! !}"));
+  });
+
+  await check("hover gives the type of a name", async () => {
+    const text = await waitFor("hover", () => hoverText(goals, positionOf(goals, "ℕ → ℕ")));
+    assert.match(text, /Set/);
+  });
+
+  await check("the panel shows the goal under the cursor with its context", async () => {
+    const at = positionOf(goals, "{! m + zero !}", 3);
+    editor.selection = new vscode.Selection(at, at);
+    const g = await waitFor("current goal", async () => {
+      const r = await api.goals(editor);
+      return r && r.current !== null ? r : undefined;
+    });
+    assert.notEqual(g.current, null);
+    await vscode.commands.executeCommand("agda-lsp.showPanel");
+    const shown = await waitFor("panel state", async () => {
+      const s = await api.refreshPanel();
+      return s && s.goal && s.goal.responses ? s : undefined;
+    });
+    const text = shown.goal.responses.flatMap((r) => (r.rendered ? r.rendered.segments.map((s) => s.text) : [])).join("");
+    assert.match(text, /m : /);
+    assert.ok(shown.goal.responses.some((r) => r.rendered && r.rendered.segments.some((s) => s.definition)), "names link to their definitions");
+  });
+
+  await check("give replaces the hole in the editor", async () => {
+    const at = positionOf(goals, "{! m + zero !}", 3);
+    editor.selection = new vscode.Selection(at, at);
+    await vscode.commands.executeCommand("agda-lsp.give");
+    await waitFor("the given term", () => goals.getText().includes("plus-zero m = m + zero"));
+  });
+
+  await check("case split rewrites the clause in the editor", async () => {
+    const at = positionOf(goals, "pred n = {! !}", 11);
+    editor.selection = new vscode.Selection(at, at);
+    await vscode.commands.executeCommand("agda-lsp.makeCase", { expr: "n" });
+    await waitFor("the split clauses", () => goals.getText().includes("pred zero = ") && goals.getText().includes("pred (suc n) = "));
+  });
+
+  const { document: outline } = await open("Outline.agda");
+  await check("hover gives the type of a lambda-bound variable", async () => {
+    const text = await waitFor("lambda hover", async () => {
+      const t = await hoverText(outline, positionOf(outline, "k → suc k"));
+      return t.includes("k : ℕ") ? t : undefined;
+    });
+    assert.match(text, /k : ℕ/);
+  });
+
+  await check("hover gives the type of a module parameter", async () => {
+    const text = await waitFor("parameter hover", async () => {
+      const t = await hoverText(outline, positionOf(outline, "a₀ : A)"));
+      return t.includes("a₀ : A") ? t : undefined;
+    });
+    assert.match(text, /a₀ : A/);
+  });
+
+  const { document: unicode } = await open("Unicode.agda");
+  await check("errors are placed after characters outside the BMP", async () => {
+    const diagnostics = await waitFor("diagnostics", () => {
+      const d = vscode.languages.getDiagnostics(unicode.uri);
+      return d.length ? d : undefined;
+    });
+    assert.ok(diagnostics.some((d) => d.range.start.isEqual(positionOf(unicode, "zeroo"))), JSON.stringify(diagnostics.map((d) => d.range.start)));
+  });
+
+  console.log(results.join("\n"));
+  if (results.some((r) => r.startsWith("FAIL"))) throw new Error("end-to-end tests failed");
+};

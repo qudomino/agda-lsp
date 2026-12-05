@@ -3,3 +3,4 @@ _build/
 *.vsix
 node_modules/
 editor/vscode/out/
+.vscode-test/

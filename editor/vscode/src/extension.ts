@@ -247,7 +247,12 @@ function copyHelper(display: unknown): void {
   void vscode.window.setStatusBarMessage("Agda: the helper function's type is on the clipboard", 4000);
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export interface Api {
+  goals(editor: vscode.TextEditor): Promise<Goals | undefined>;
+  refreshPanel(): Promise<unknown>;
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   state = context.globalState;
   view = new GoalView(
     context.extensionUri,
@@ -326,6 +331,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
   await start();
+  return {
+    goals,
+    refreshPanel: async () => {
+      await view?.refresh();
+      return view?.lastShown;
+    },
+  };
 }
 
 export function deactivate(): Promise<void> {

@@ -6,6 +6,7 @@ module Main (main) where
 import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
 import AgdaLsp.Keywords (keywordCandidates, keywords, lexedKeywords)
+import AgdaLsp.Snapshot (importOffset)
 import Data.Set qualified as S
 import Agda.Version qualified as Agda
 import Control.Lens ((^.), (^..), (^?))
@@ -400,6 +401,24 @@ tests root =
         liftIO $ assertBool (T.unpack text) (case added of
           [l] -> "  suc " `T.isPrefixOf` l && " ⊝ " `T.isInfixOf` l && " = ?" `T.isSuffixOf` l
           _ -> False)
+    , testCase "a quick fix opens the import of a module that exports a name not in scope" $ session root do
+        _ <- openChecked "Goals.agda"
+        liftIO (TIO.writeFile (root </> "Uses.agda") "module Uses where\n\nx = zero\n")
+        (doc, diags) <- openChecked "Uses.agda"
+        p <- case diags of
+          d : _ -> pure (d ^. L.range . L.start)
+          [] -> liftIO (assertFailure "expected a scope error")
+        actions <- getCodeActions doc (Range p p)
+        let fixes = [a | InR a <- actions, a ^. L.kind == Just CodeActionKind_QuickFix]
+        liftIO $ assertEqual "titles" ["Add open import Nat"] (map (^. L.title) fixes)
+        mapM_ executeCodeAction fixes
+        text <- documentContents doc
+        liftIO $ assertEqual "text" "module Uses where\nopen import Nat\n\nx = zero\n" text
+        after <- recheck
+        liftIO $ assertEqual "no errors" [] after
+    , testCase "a new import goes after the last import and the lines that continue it" $
+        assertEqual "offset" (Just (1 + T.length "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n"))
+          (importOffset "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n\nf = y\n")
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

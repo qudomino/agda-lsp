@@ -21,7 +21,9 @@ panel. See `docs/DESIGN.md` for how it works.
   lambda, let and module parameters), the goal and context of a hole, and
   for any other token its kind (keyword, pragma, symbol, …).
 - Quick fixes: adding the clauses that coverage checking finds missing, as
-  Agda prints them, each with a hole.
+  Agda prints them, each with a hole; for a name that is not in scope,
+  opening the import of a module that exports it, among the modules Agda
+  has loaded since the server started.
 - Go to definition, references and highlights of a name, document and
   workspace symbols, folding, rename of local names, completion of keywords,
   names in scope, qualified names and local variables.

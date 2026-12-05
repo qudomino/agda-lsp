@@ -17,6 +17,7 @@ module AgdaLsp.Snapshot
   , goalAt
   , boundType
   , offsetsIn
+  , importOffset
   , remapSnapshot
   , editInsideGoal
   , goalContext
@@ -56,8 +57,10 @@ import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
 import Agda.Syntax.Internal (Clause (..), DeBruijnPattern, Dom, Telescope, Type, telToList, unDom)
+import Agda.Syntax.Concrete.Name qualified as CN
 import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
 import Agda.Utils.Null (empty)
+import Data.List (nub)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
@@ -436,8 +439,11 @@ failedSnapshot file version text err shown previous = do
         `catchError` \_ -> pure Set.empty
     _ -> pure Set.empty
   let failing = maybe Set.empty Set.singleton (mfilter (/= file) (fileOf (P.getRange err)))
+  fixes <- case err of
+    TypeError _ _ cl | NotInScope x <- clValue cl -> openImports (indexText text) x `catchError` \_ -> pure []
+    _ -> pure []
   let errDiag = case err of
-        TypeError _ _ cl | not (isNonFatal (clValue cl)) -> located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)
+        TypeError _ _ cl | not (isNonFatal (clValue cl)) -> (located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)) {diagFixes = fixes}
         _ -> located file (P.getRange err) SevError Nothing msg
       isNonFatal = \case
         NonFatalErrors {} -> True
@@ -533,6 +539,53 @@ missingClauses file ti r f pss = do
             _ -> "Add the " <> T.pack (show (length cases)) <> " missing clauses"
       pure [Fix title [(end, end, T.concat (map clause cases))]]
     _ -> pure []
+
+-- | For a name that is not in scope, an @open import@ of each module that
+--   Agda has loaded in this session and that exports the name, the modules
+--   that define it first.
+openImports :: TextIndex -> CN.QName -> TCM [Fix]
+openImports ti = \case
+  CN.QName x -> do
+    decoded <- getDecodedModules
+    visited <- getVisitedModules
+    let wanted = prettyShow x
+        interfaces = M.elems (fmap miInterface (M.union visited decoded))
+        exporting iface =
+          [ (A.qnameModule (anameName a) == top, moduleText (iTopLevelModuleName iface))
+          | Just sc <- [M.lookup top (iInsideScope iface ^. scopeModules)]
+          , (n, as) <- M.toList (exportedNamesInScope sc :: NamesInScope)
+          , prettyShow n == wanted
+          , a <- take 1 (F.toList as)
+          ]
+          where
+            top = iModuleName iface
+        found = nub (map snd (sortOn (\(defines, m) -> (not defines, m)) (concatMap exporting interfaces)))
+    pure case importOffset (indexedText ti) of
+      Just at -> [Fix ("Add open import " <> m) [(at, at, "open import " <> m <> "\n")] | m <- take 8 found]
+      Nothing -> []
+  CN.Qual {} -> pure []
+
+-- | Where a new import goes: after the last top-level import and the
+--   indented lines that continue it, or else after the module header.
+importOffset :: T.Text -> Maybe Int
+importOffset text = case (lastImport, header) of
+  (Just i, _) -> Just (after (continued i))
+  (Nothing, Just h) -> Just (after h)
+  _ -> Nothing
+  where
+    ls = zip [0 :: Int ..] (T.splitOn "\n" text)
+    starts = M.fromList (zip [0 ..] (scanl (\o (_, l) -> o + T.length l + 1) 1 ls))
+    lastImport = case [i | (i, l) <- ls, any (`T.isPrefixOf` l) ["import ", "open import "]] of
+      [] -> Nothing
+      is -> Just (last is)
+    header = case [i | (i, l) <- ls, "module " `T.isPrefixOf` l] of
+      i : _ -> Just i
+      [] -> Nothing
+    continued i = case [j | (j, l) <- drop (i + 1) ls, not (indentedContinuation l)] of
+      j : _ -> j - 1
+      [] -> i
+    indentedContinuation l = not (T.null l) && T.head l `elem` (" \t" :: String)
+    after i = M.findWithDefault (T.length text + 1) (i + 1) starts
 
 located :: FilePath -> P.Range -> Severity -> Maybe T.Text -> T.Text -> Diag
 located file r sev code body =

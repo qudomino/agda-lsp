@@ -37,6 +37,7 @@ export class GoalView implements vscode.WebviewViewProvider {
   private shown: { uri: vscode.Uri; goals: Goals } | undefined;
   private timer: NodeJS.Timeout | undefined;
   private generation = 0;
+  private progress = new Map<string, { version: number; lines: string[] }>();
   lastShown: unknown;
 
   constructor(
@@ -45,6 +46,25 @@ export class GoalView implements vscode.WebviewViewProvider {
     private readonly rewrite: () => string,
     private readonly setRewrite: (value: string) => Thenable<void>,
   ) {}
+
+  get visible(): boolean {
+    return this.view?.visible ?? false;
+  }
+
+  progressed(p: { uri: string; version: number; message?: string; done?: boolean }): void {
+    const key = vscode.Uri.parse(p.uri).toString();
+    const previous = this.progress.get(key);
+    if (p.done) {
+      if (previous && previous.version !== p.version) return;
+      this.progress.delete(key);
+      void this.view?.webview.postMessage({ kind: "progress", uri: key, lines: [] });
+      return;
+    }
+    if (p.message === undefined) return;
+    const lines = previous?.version === p.version ? [...previous.lines, p.message].slice(-200) : [p.message];
+    this.progress.set(key, { version: p.version, lines });
+    void this.view?.webview.postMessage({ kind: "progress", uri: key, lines });
+  }
 
   show(focus: boolean): void {
     if (this.view) {
@@ -117,6 +137,7 @@ export class GoalView implements vscode.WebviewViewProvider {
       this.shown = { uri: editor.document.uri, goals };
       this.lastShown = { kind: "goals", goals, goal, rewrite, uri: textDocument.uri, file: vscode.workspace.asRelativePath(editor.document.uri) };
       void this.view.webview.postMessage(this.lastShown);
+      void this.view.webview.postMessage({ kind: "progress", uri: textDocument.uri, lines: this.progress.get(textDocument.uri)?.lines ?? [] });
     } catch {
       return;
     }

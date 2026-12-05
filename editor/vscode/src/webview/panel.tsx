@@ -81,7 +81,8 @@ type Incoming =
   | { kind: "styles"; styles: Record<string, Style> }
   | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string }
   | { kind: "display"; uri: string; display: Display }
-  | { kind: "description"; id: number; info: NameInfo | null };
+  | { kind: "description"; id: number; info: NameInfo | null }
+  | { kind: "progress"; uri: string; lines: string[] };
 
 type Outgoing =
   | { kind: "ready" }
@@ -107,6 +108,7 @@ interface State {
   view?: { goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string };
   display?: { uri: string; display: Display };
   tooltip?: Tooltip;
+  progress?: { uri: string; lines: string[] };
 }
 
 type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" };
@@ -121,6 +123,8 @@ function reduce(state: State, action: Action): State {
       return { ...state, view: action, tooltip: undefined };
     case "display":
       return { ...state, display: action.display.kind === "Loaded" ? undefined : { uri: action.uri, display: action.display }, tooltip: undefined };
+    case "progress":
+      return { ...state, progress: action.lines.length ? { uri: action.uri, lines: action.lines } : state.progress?.uri === action.uri ? undefined : state.progress };
     case "hover":
       return { ...state, tooltip: action.tooltip };
     case "leave":
@@ -346,6 +350,12 @@ function Panel() {
           <option value="Normalised">Normalised</option>
         </select>
       </header>
+      {state.progress && state.progress.uri === view?.uri ? (
+        <>
+          <h3>Checking</h3>
+          <pre class="progress dim">{state.progress.lines.slice(-12).join("\n")}</pre>
+        </>
+      ) : null}
       <h3>Goal</h3>
       {view ? <GoalSection view={view} styles={state.styles} dispatch={dispatch} /> : <p class="empty">No Agda file.</p>}
       <h3>Goals</h3>

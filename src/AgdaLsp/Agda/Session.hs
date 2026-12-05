@@ -4,6 +4,7 @@ module AgdaLsp.Agda.Session
   , inDocument
   , inLastGoodState
   , takeResponses
+  , reportingProgress
   , takeHighlighting
   , peekHighlighting
   , forget
@@ -29,6 +30,7 @@ import Agda.Syntax.Position (beginningOfFile, getRange, mkRangeFile, rangeFromAb
 import Agda.Syntax.TopLevelModuleName
 import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Warnings (warning)
+import Agda.Utils.DocTree (treeToTextNoAnn)
 import Agda.Utils.FileName (absolute, filePath)
 import Agda.Utils.IORef.Strict qualified as Strict
 import Agda.Syntax.Concrete.Name (isNoName)
@@ -37,7 +39,7 @@ import Agda.Utils.Time (getClockTime)
 import Agda.Utils.WithDefault (lensKeepDefault)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM (newTChanIO, newTVarIO)
-import Control.Exception (IOException, onException, try)
+import Control.Exception (IOException, bracket_, finally, onException, try)
 import Control.Monad (when)
 import Control.Monad.Except (throwError)
 import Data.ByteString qualified as BS
@@ -61,6 +63,8 @@ data Session = Session
   , sesGood :: IORef (M.Map FilePath (TCState, CommandState))
   , sesOutput :: IORef [Response]
   , sesHighlighting :: IORef HighlightingInfo
+  , sesActive :: IORef (Maybe FilePath)
+  , sesProgress :: IORef (M.Map FilePath (T.Text -> IO ()))
   }
 
 newSession :: IO Session
@@ -72,13 +76,19 @@ newSession = do
   saved <- newIORef M.empty
   good <- newIORef M.empty
   lock <- newMVar ()
-  let s = Session lock ref (initCommandState queue) saved good out hl
+  active <- newIORef Nothing
+  progress <- newIORef M.empty
+  let s = Session lock ref (initCommandState queue) saved good out hl active progress
   runTC s do
     setBackends builtinBackends
     setInteractionOutputCallback \r -> case r of
       _ | Just info <- currentHighlighting r -> liftIO (modifyIORef' hl (<> info))
       Resp_HighlightingInfo {} -> pure ()
       Resp_ClearHighlighting {} -> pure ()
+      Resp_RunningInfo _ msg -> liftIO do
+        reporter <- liftA2 (\file reporters -> file >>= (`M.lookup` reporters)) (readIORef active) (readIORef progress)
+        mapM_ ($ treeToTextNoAnn msg) reporter
+        modifyIORef' out (r :)
       _ -> liftIO (modifyIORef' out (r :))
   pure s
 
@@ -104,7 +114,8 @@ inLastGoodState :: Session -> FilePath -> CommandM a -> IO a
 inLastGoodState s = inState s (sesGood s)
 
 inState :: Session -> IORef (M.Map FilePath (TCState, CommandState)) -> FilePath -> CommandM a -> IO a
-inState s states file act = withMVar (sesLock s) \_ -> do
+inState s states file act = withMVar (sesLock s) \_ -> (`finally` writeIORef (sesActive s) Nothing) do
+  writeIORef (sesActive s) (Just file)
   before <- Strict.readIORef (sesTC s)
   saved <- M.lookup file <$> readIORef states
   start <- case saved of
@@ -118,6 +129,10 @@ inState s states file act = withMVar (sesLock s) \_ -> do
   modifyIORef' states (M.insert file (after, cs))
   when (isJust (theCurrentFile cs)) (modifyIORef' (sesGood s) (M.insert file (after, cs)))
   pure a
+
+reportingProgress :: Session -> FilePath -> (T.Text -> IO ()) -> IO a -> IO a
+reportingProgress s file report =
+  bracket_ (modifyIORef' (sesProgress s) (M.insert file report)) (modifyIORef' (sesProgress s) (M.delete file))
 
 forget :: Session -> FilePath -> IO ()
 forget s file = withMVar (sesLock s) \_ -> do

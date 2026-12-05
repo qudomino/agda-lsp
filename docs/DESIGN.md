@@ -83,6 +83,7 @@ from the latest snapshot without waiting for the worker.
 | `agda/goal` request | type and context of the goal under the cursor, for the panel |
 | `agda/abort` request | cancels the running check or command |
 | `agda/checked` notification | sent after each check, so the panel can refresh |
+| `agda/progress` notification | Agda's running messages during a check (`Checking M (file).`), with the document version, then `done` when the check ends for any reason |
 | `agda/display` notification | what a command displays, as Agda's JSON interaction mode encodes it |
 
 ## Agda's commands

@@ -249,6 +249,7 @@ async function start(): Promise<void> {
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
       decorations?.refreshVisible();
     });
+    client.onNotification("agda/progress", (p: { uri: string; version: number; message?: string; done?: boolean }) => view?.progressed(p));
     client.onNotification("agda/display", (p: { uri: string; display: unknown }) => {
       view?.showDisplay(p.uri, p.display);
       copyHelper(p.display);

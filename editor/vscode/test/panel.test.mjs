@@ -38,5 +38,14 @@ assert.ok(body.textContent.includes("about Demo"), "output of the document is sh
 post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Other.agda", file: "Other.agda", goal: null, goals: { goals: [], current: null, loaded: true, checking: false } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("about Demo"), "output of another document is not shown");
+post({ kind: "progress", uri: "file:///x/Other.agda", lines: ["Checking Other (/x/Other.agda).", " Checking Nat (/x/Nat.agda)."] });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(body.textContent.includes("Checking Nat"), "progress of the document is shown");
+post({ kind: "progress", uri: "file:///x/Demo.agda", lines: [] });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(body.textContent.includes("Checking Nat"), "the end of another document's check leaves the progress");
+post({ kind: "progress", uri: "file:///x/Other.agda", lines: [] });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(!body.textContent.includes("Checking Nat"), "the progress goes when the check ends");
 console.log("panel: passed");
 await window.happyDOM.close();

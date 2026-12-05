@@ -24,7 +24,7 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (Async, async, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
-import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
@@ -379,9 +379,12 @@ check srv nuri = do
     env <- getLspEnv
     let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
     args <- cfgAgdaArgs <$> getConfig
-    result <- withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \_ -> liftIO $ case previous of
-      Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
-      Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
+    result <- withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \update -> do
+      let progress fields = runLspT env (sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/progress")) (J.object (["uri" .= uri, "version" .= version] <> fields)))
+          report message = runLspT env (update (T.strip message)) >> progress ["message" .= message]
+      liftIO $ (`finally` progress ["done" .= True]) $ reportingProgress (srvSession srv) file report case previous of
+        Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
+        Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
     good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
     case result of

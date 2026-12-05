@@ -4,6 +4,7 @@ module AgdaLsp.Agda.Session
   , inDocument
   , takeResponses
   , takeHighlighting
+  , peekHighlighting
   , forget
   , loadText
   , runInteractionCommand
@@ -82,6 +83,9 @@ takeResponses s = liftIO (reverse <$> atomicModifyIORef' (sesOutput s) ([],))
 
 takeHighlighting :: Session -> CommandM HighlightingInfo
 takeHighlighting s = liftIO (atomicModifyIORef' (sesHighlighting s) (mempty,))
+
+peekHighlighting :: Session -> IO HighlightingInfo
+peekHighlighting s = readIORef (sesHighlighting s)
 
 inDocument :: Session -> FilePath -> CommandM a -> IO a
 inDocument s file act = withMVar (sesLock s) \_ -> do

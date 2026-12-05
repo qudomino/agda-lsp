@@ -16,7 +16,7 @@ import AgdaLsp.Commands
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.Async (Async, async, cancel, waitCatch)
+import Control.Concurrent.Async (Async, async, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
@@ -59,6 +59,7 @@ data Server = Server
   , srvSettled :: TVar (S.Set NormalizedUri)
   , srvChecks :: MVar (M.Map NormalizedUri (Async ()))
   , srvCommand :: MVar (Maybe (Async ()))
+  , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   }
 
 type Lsp = LspM Config
@@ -66,7 +67,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300
@@ -132,9 +133,14 @@ handlers srv =
         let p = req ^. L.params
         fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
           respond . Right . InL $ keywordItems <> maybe [] (map completionItem . snapScope) found
-    , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond ->
-        fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
-          respond . Right $ maybe (InR Null) (InL . semanticTokens) found
+    , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
+        let uri = req ^. L.params . L.textDocument . L.uri
+        partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
+        settled <- liftIO (S.member (toNormalizedUri uri) <$> readTVarIO (srvSettled srv))
+        case partial of
+          Just (ti, toks) | not settled -> respond (Right (InL (semanticTokens ti toks)))
+          _ -> fromSnapshot srv uri \found ->
+            respond . Right $ maybe (InR Null) (\s -> InL (semanticTokens (snapText s) (snapTokens s))) found
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) \req respond ->
         case J.parseEither (J.withObject "agda/decorations" \o -> o J..: "textDocument" >>= (J..: "uri")) (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -229,7 +235,12 @@ check srv nuri = do
     let text = virtualFileText f
         version = virtualFileVersion f
     previous <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
-    result <- liftIO (synchronous (checkText (srvSession srv) file version text previous))
+    env <- getLspEnv
+    let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
+    result <- liftIO $ case previous of
+      Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) file version text previous)
+      Just _ -> synchronous (checkText (srvSession srv) file version text previous)
+    liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
     case result of
       Left e -> publish uri (Just version) [internalError e]
       Right (snap, info) -> do
@@ -277,6 +288,20 @@ encodeDisplayed rs = lift (mapM encodeTCM (filter displayed rs))
       Resp_RunningInfo {} -> True
       Resp_Mimer {} -> True
       _ -> False
+
+progressiveHighlighting :: Server -> NormalizedUri -> TextIndex -> Lsp ()
+progressiveHighlighting srv nuri ti = go 0
+  where
+    go shown = do
+      liftIO (threadDelay 500000)
+      info <- liftIO (peekHighlighting (srvSession srv))
+      let toks = highlighting M.empty info
+      if IM.size toks > shown
+        then do
+          liftIO (atomically (modifyTVar' (srvPartial srv) (M.insert nuri (ti, toks))))
+          refreshTokens
+          go (IM.size toks)
+        else go shown
 
 synchronous :: IO a -> IO (Either SomeException a)
 synchronous act =
@@ -423,15 +448,14 @@ legend =
     (defaultSemanticTokensLegend ^. L.tokenTypes)
     (defaultSemanticTokensLegend ^. L.tokenModifiers <> ["postulate", "primitive", "coinductive"])
 
-semanticTokens :: Snapshot -> SemanticTokens
-semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens legend absolute)
+semanticTokens :: TextIndex -> IM.IntMap Token -> SemanticTokens
+semanticTokens ti toks = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens legend absolute)
   where
-    ti = snapText s
     absolute =
       sortOn
         (\t -> (t ^. L.line, t ^. L.startChar))
         [ SemanticTokenAbsolute l c len ty mods
-        | t <- IM.elems (snapTokens s)
+        | t <- IM.elems toks
         , Just ty <- [tokenType t]
         , let mods =
                 [SemanticTokenModifiers_Declaration | tokHere t]

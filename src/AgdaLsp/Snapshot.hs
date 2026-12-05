@@ -9,6 +9,7 @@ module AgdaLsp.Snapshot
   , Symbol (..)
   , Entry (..)
   , takeSnapshot
+  , highlighting
   , failedSnapshot
   , tokenAt
   , goalAt

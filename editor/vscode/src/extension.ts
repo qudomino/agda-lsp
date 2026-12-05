@@ -334,7 +334,7 @@ async function goals(editor: vscode.TextEditor): Promise<Goals | undefined> {
 // agda-mode shows the results of these commands as they are when no prefix is given (agda2-mode.el, agda2-maybe-normalised-asis).
 const asIsWithoutPrefix = new Set(["helperFunction", "autoOne", "autoAll", "metas", "solveAll"]);
 
-const movesToNewHole = new Set(["give", "refine", "elaborateGive", "intro", "autoOne", "makeCase"]);
+const movesToNewHole = new Set(["give", "refineOrIntro", "elaborateGive", "intro", "autoOne", "makeCase"]);
 
 async function run(command: string, args: Args = {}): Promise<void> {
   const editor = agdaEditor();

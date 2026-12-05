@@ -205,6 +205,7 @@ async function chooseAgda(): Promise<void> {
 const clientOptions: LanguageClientOptions = {
   documentSelector: [
     ...agdaLanguages.map((language) => ({ scheme: "file", language })),
+    { scheme: "file", language: "agda-lib" },
   ],
   middleware: {
     provideHover: async (document, position, token, next) => {

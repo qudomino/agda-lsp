@@ -23,6 +23,7 @@ import AgdaLsp.Render (Block (..), blockDocs, displayDoc, fileModules, goalDocs,
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
+import AgdaLsp.Library
 import AgdaLsp.Project (Closed (..), Indexed (..), closedModule, isPlainName, sourceFiles)
 import Agda.Utils.Hash (Hash)
 import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
@@ -95,6 +96,7 @@ data Server = Server
   , srvKeywords :: [T.Text]
   , srvIndex :: TVar (M.Map FilePath (Hash, Indexed))
   , srvProjectDiagnostics :: TVar (S.Set FilePath)
+  , srvLibraryChecks :: TVar (M.Map NormalizedUri (Async ()))
   }
 
 
@@ -110,7 +112,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -121,6 +123,8 @@ run = do
           when (cfgAgdaArgs new /= old) do
             open <- liftIO (M.keys <$> readTVarIO (srvSnapshots srv))
             mapM_ (schedule srv True) open
+            libraries <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
+            mapM_ (checkLibrary srv True) libraries
       , doInitialize = \env _ -> pure (Right env)
       , staticHandlers = const (handlers srv)
       , interpretHandler = \env -> Iso (runLspT env) liftIO
@@ -145,7 +149,7 @@ handlers srv =
         let item = msg ^. L.params . L.textDocument
             nuri = toNormalizedUri (item ^. L.uri)
         liftIO (atomically (modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))))
-        schedule srv True nuri
+        if isJust (libraryFile nuri) then checkLibrary srv True nuri else schedule srv True nuri
     , notificationHandler SMethod_TextDocumentDidChange \msg -> do
         let p = msg ^. L.params
             nuri = toNormalizedUri (p ^. L.textDocument . L.uri)
@@ -159,7 +163,7 @@ handlers srv =
                 version = p ^. L.textDocument . L.version
             edits <- evaluate (force (Edits text version (take 1000 ((edVersion e, version, move) : edMoves e))))
             atomically (modifyTVar' (srvEdits srv) (M.insert nuri edits))
-        changed srv nuri
+        if isJust (libraryFile nuri) then checkLibrary srv False nuri else changed srv nuri
     , notificationHandler SMethod_TextDocumentDidSave \msg -> do
         watching <- liftIO (readTVarIO (srvWatching srv))
         unless watching (mapM_ (changedOnDisk srv . pure) (uriToFilePath (msg ^. L.params . L.textDocument . L.uri)))
@@ -167,7 +171,7 @@ handlers srv =
     , requestHandler SMethod_TextDocumentHover \req respond -> do
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
-        fromSnapshot srv uri \found -> case found of
+        onLibrary srv uri (\args file ti -> liftIO (libraryHover args file ti (p ^. L.position)) >>= respond . Right . maybe (InR Null) InL) $ fromSnapshot srv uri \found -> case found of
           Nothing -> respond (Right (InR Null))
           Just s -> do
             let off = positionToOffset (snapText s) (p ^. L.position)
@@ -182,7 +186,7 @@ handlers srv =
               _ -> respond (Right (maybe (InR Null) InL (hoverAt s Nothing off)))
     , requestHandler SMethod_TextDocumentDefinition \req respond -> do
         let p = req ^. L.params
-        fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
+        onLibrary srv (p ^. L.textDocument . L.uri) (\args _ ti -> liftIO (libraryDefinition args ti (p ^. L.position)) >>= respond . Right . InL . Definition . InR) $ fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
           locs <- case found >>= \s -> (s,) <$> (tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef) of
             Just (s, site) -> maybe [] pure <$> definitionLocation srv s site
             Nothing -> pure []
@@ -223,7 +227,7 @@ handlers srv =
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
         vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
-        anySnapshot srv (p ^. L.textDocument . L.uri) \found -> do
+        onLibrary srv (p ^. L.textDocument . L.uri) (\args file ti -> liftIO (libraryCompletions args file ti (p ^. L.position)) >>= respond . Right . InL) $ anySnapshot srv (p ^. L.textDocument . L.uri) \found -> do
           let current = indexText . virtualFileText <$> vf
           case (found, importedPrefix =<< (lineBefore (p ^. L.position) <$> (current <|> (snapText <$> found)))) of
             (Just s, Just prefix) -> liftIO (moduleItems (snapIncludeDirs s) prefix) >>= respond . Right . InL
@@ -244,17 +248,26 @@ handlers srv =
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
             start = p ^. L.range . L.start
-        fromSnapshot srv uri \found ->
-          respond . Right . InL $ case found of
-            Just s ->
-              map InR (fixActions uri s (p ^. L.range))
-                <> [ InR (codeAction uri start c)
-                   | snapLoaded s || snapLastGood s
-                   , Just _ <- [goalAt s (positionToOffset (snapText s) start)]
-                   , c <- commands
-                   , csName c `elem` ["give", "refine", "makeCase", "autoOne", "elaborateGive", "solveOne", "intro"]
-                   ]
-            Nothing -> []
+        onLibrary srv uri (\_ file ti -> respond (Right (InL (map InR (fillLibraryAction uri file ti))))) do
+          vf <- getVirtualFile (toNormalizedUri uri)
+          creating <- case (uriToFilePath uri, vf) of
+            (Just file, Just f) -> liftIO (createLibraryAction file (indexText (virtualFileText f)) (p ^. L.range))
+            _ -> pure []
+          fromSnapshot srv uri \found ->
+            respond . Right . InL $
+              map InR creating <> case found of
+                Just s ->
+                  map InR (fixActions uri s (p ^. L.range))
+                    <> [ InR (codeAction uri start c)
+                       | snapLoaded s || snapLastGood s
+                       , Just _ <- [goalAt s (positionToOffset (snapText s) start)]
+                       , c <- commands
+                       , csName c `elem` ["give", "refine", "makeCase", "autoOne", "elaborateGive", "solveOne", "intro"]
+                       ]
+                Nothing -> []
+    , requestHandler SMethod_TextDocumentDocumentLink \req respond -> do
+        let uri = req ^. L.params . L.textDocument . L.uri
+        onLibrary srv uri (\args _ ti -> liftIO (libraryLinks args ti) >>= respond . Right . InL) (respond (Right (InL [])))
     , requestHandler SMethod_WorkspaceExecuteCommand \req respond -> do
         let p = req ^. L.params
         case (p ^. L.command, p ^. L.arguments) of
@@ -619,14 +632,52 @@ changedOnDisk srv files = do
       importers = [u | (u, s) <- M.toList snaps, not (own u), not library, not (Set.disjoint canonical (snapImports s))]
   mapM_ (schedule srv True) changed
   mapM_ (schedule srv False) importers
+  when library do
+    opened <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
+    mapM_ (checkLibrary srv True) opened
+
+libraryFile :: NormalizedUri -> Maybe FilePath
+libraryFile nuri = mfilter isLibraryFile (uriToFilePath (fromNormalizedUri nuri))
+
+-- | Answers a request on a library file from its text in the editor, or else
+--   leaves it to the request's handler for Agda files.
+onLibrary :: Server -> Uri -> ([String] -> FilePath -> TextIndex -> Lsp ()) -> Lsp () -> Lsp ()
+onLibrary srv uri k other = case libraryFile (toNormalizedUri uri) of
+  Nothing -> other
+  Just file -> do
+    vf <- getVirtualFile (toNormalizedUri uri)
+    inBackground do
+      args <- liftIO (readTVarIO (srvArgs srv))
+      text <- maybe (liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)) (pure . virtualFileText) vf
+      k args file (indexText text)
+
+-- | Publishes the diagnostics of an open library file, after the debounce
+--   delay unless @now@.
+checkLibrary :: Server -> Bool -> NormalizedUri -> Lsp ()
+checkLibrary srv now nuri = forM_ (libraryFile nuri) \file -> do
+  env <- getLspEnv
+  delay <- if now then pure 0 else cfgDebounce <$> getConfig
+  liftIO do
+    a <- async do
+      threadDelay (delay * 1000)
+      runLspT env do
+        vf <- getVirtualFile nuri
+        args <- liftIO (readTVarIO (srvArgs srv))
+        forM_ vf \f -> do
+          ds <- liftIO (libraryDiagnostics args file (indexText (virtualFileText f)))
+          publish (fromNormalizedUri nuri) (Just (virtualFileVersion f)) ds
+    previous <- atomically (stateTVar (srvLibraryChecks srv) \checks -> (M.lookup nuri checks, M.insert nuri a checks))
+    mapM_ cancel previous
 
 closed :: Server -> Uri -> Lsp ()
 closed srv uri = do
   let nuri = toNormalizedUri uri
   liftIO do
     running <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
+    library <- atomically (stateTVar (srvLibraryChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
     jobs <- atomically (swapTVar (srvJobs srv) M.empty)
     mapM_ cancel running
+    mapM_ cancel library
     mapM_ cancel jobs
     atomically do
       modifyTVar' (srvSnapshots srv) (M.delete nuri)

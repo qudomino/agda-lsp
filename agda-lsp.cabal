@@ -48,6 +48,7 @@ library
     AgdaLsp.Aspect
     AgdaLsp.Commands
     AgdaLsp.Keywords
+    AgdaLsp.Library
     AgdaLsp.Project
     AgdaLsp.Render
     AgdaLsp.SiteIndex

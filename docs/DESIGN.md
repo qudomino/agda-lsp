@@ -175,6 +175,38 @@ time, so that checks of open documents are not held up for longer.
   defining module with unsaved changes, and any module that has errors,
   whose uses are therefore unknown.
 
+## Library files
+
+A library file is not checked by Agda; its requests are answered by
+`AgdaLsp.Library` from the editor's text.
+
+- **Diagnostics.** Agda's parser of library files
+  (`Agda.Interaction.Library.Parse.parseLibFile`) reads only from disk, so
+  the editor's text is written to a temporary file for it. Its error, which
+  ends the parse, and its warnings are placed on the line or field they name.
+  When the file parses, each library under `depend:` is looked up among the
+  installed libraries as Agda looks it up (`findLib'`), and a name that
+  matches none, or several, is an error; each directory under `include:`
+  that does not exist is a warning. The diagnostics are published after the
+  same debounce delay as a check, and again when a library file changes on
+  disk.
+- **Installed libraries** are those of Agda's `libraries` file
+  (`getInstalledLibraries`), or of the file given by `--library-file` in
+  `agda-lsp.agdaArgs`, read again for each request, so that a change to them
+  is seen at once.
+- **Positions.** The fields and the words in them are found by the layout
+  rules of Agda's parser: a field starts at a line that is not indented and
+  has a colon, its content runs to the next such line, `--` followed by
+  white space starts a comment, the libraries under `depend:` are separated
+  by commas or white space, and the directories under `include:` by spaces,
+  with `\ ` and `\\` as escapes.
+- **Code actions.** In a library file with nothing but white space and
+  comments, a quick fix writes `name:`, after the file's name, and
+  `include: .`. In a module that no library file covers (none in its
+  directory or the directories above it), an action on its `module` line
+  creates such a file in the root of its project (the directory above the
+  module's qualifiers), named after that directory.
+
 ## Agda's commands
 
 Every command of Agda's Emacs mode runs through Agda's own implementation

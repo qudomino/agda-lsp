@@ -24,8 +24,10 @@ module AgdaLsp.Agda.Compat
   , setBackends
   , setCurrentFilePath
   , sourceExtensions
+  , unknownLibraryField
   ) where
 
+import Agda.Interaction.Library.Base (LibWarning' (..))
 import Agda.Syntax.Parser.Literate (literateExts)
 import Agda.Syntax.Scope.Base (AbstractModule (..), AbstractName (..), KindOfName (..))
 import Agda.Interaction.Base (CommandState, ComputeMode)
@@ -130,3 +132,7 @@ aspectLabel = \case
 -- | The extensions of the files Agda reads as modules.
 sourceExtensions :: [String]
 sourceExtensions = ".agda" : literateExts
+
+unknownLibraryField :: LibWarning' -> Maybe String
+unknownLibraryField = \case
+  UnknownField field -> Just field

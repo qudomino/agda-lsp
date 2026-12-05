@@ -50,6 +50,15 @@ panel. See `docs/DESIGN.md` for how it works.
   Agda prints, link to their place in the file.
 - Names in hovers, and each module of a qualified name, link to their
   definition.
+- Library files (`.agda-lib`): highlighting; Agda's errors and warnings in
+  them while you type, and the libraries under `depend:` that Agda cannot
+  find, and the directories under `include:` that do not exist; links from
+  the libraries to their library files, and go to definition of them; hover
+  for the libraries, the directories and the field names; completion of the
+  field names, of the installed libraries under `depend:` and of the
+  directories under `include:`. A code action fills an empty library file,
+  and on the `module` line of a file that no library file covers, one
+  creates a library file in the root of its project.
 
 ## Building
 

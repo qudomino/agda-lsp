@@ -23,6 +23,7 @@ import Data.Char (ord)
 import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
+import Data.Map.Strict qualified as M
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Text.Encoding qualified as TE
@@ -46,9 +47,14 @@ main = do
   let root = tmp </> "agda-lsp-tests"
       agdaDir = tmp </> "agda-lsp-tests-agda-dir"
   removePathForcibly root
+  removePathForcibly agdaDir
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
   forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  let helper = root </> "installed" </> "helper.agda-lib"
+  createDirectoryIfMissing True (root </> "installed" </> "src")
+  TIO.writeFile helper "name: helper-1.0\ninclude: src\n"
+  TIO.writeFile (agdaDir </> "libraries") (T.pack helper <> "\n")
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -78,6 +84,9 @@ session root = runSessionWithConfig defaultConfig {messageTimeout = 10} "agda-ls
 
 agda :: LanguageKind
 agda = LanguageKind_Custom "agda"
+
+agdaLib :: LanguageKind
+agdaLib = LanguageKind_Custom "agda-lib"
 
 utf16 :: T.Text -> Int
 utf16 = T.foldl' (\n c -> n + if ord c > 0xFFFF then 2 else 1) 0
@@ -155,6 +164,14 @@ smallProject root name = do
   TIO.writeFile (dir </> "Thing.agda") "module Thing where\n\ndata T : Set where\n  thing : T\n"
   TIO.writeFile (dir </> "UsesThing.agda") "module UsesThing where\n\nopen import Thing\nimport Thing as Th\n\nx : T\nx = thing\n\ny : T\ny = Th.thing\n"
   TIO.writeFile (dir </> "UsesAlias.agda") "module UsesAlias where\n\nopen import Thing renaming (thing to alias)\n\nz : T\nz = alias\n"
+  pure dir
+
+-- | A directory of library files under the tests' directory, with a
+--   directory @src@; the library @helper-1.0@ is installed for every test.
+libraryProject :: FilePath -> IO FilePath
+libraryProject root = do
+  let dir = root </> "libs"
+  createDirectoryIfMissing True (dir </> "src")
   pure dir
 
 tests :: FilePath -> TestTree
@@ -492,6 +509,73 @@ tests root =
           text <- documentContents doc
           r <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf "Set" text) "Other")
           liftIO $ assertBool (show (r ^. L.result)) (either (const True) (const False) (r ^. L.result))
+    , testCase "a library file shows Agda's errors in it, and the libraries and directories it names that do not exist" $ do
+        dir <- libraryProject root
+        TIO.writeFile (dir </> "broken.agda-lib") "name: broken\ninclude: src missing\ndepend: helper, absent\nincluded: x\n"
+        TIO.writeFile (dir </> "unparsed.agda-lib") "name broken\n"
+        session root do
+          _ <- openDoc ("libs" </> "broken.agda-lib") agdaLib
+          broken <- waitForDiagnostics
+          _ <- openDoc ("libs" </> "unparsed.agda-lib") agdaLib
+          unparsed <- waitForDiagnostics
+          let summary ds = sort [(d ^. L.range . L.start . L.line, d ^. L.range . L.start . L.character, show (d ^. L.severity)) | d <- ds]
+          liftIO do
+            assertEqual
+              "diagnostics"
+              (sort [(1, 13, show (Just DiagnosticSeverity_Warning)), (2, 16, show (Just DiagnosticSeverity_Error)), (3, 0, show (Just DiagnosticSeverity_Warning))])
+              (summary broken)
+            assertEqual "parse error" [(0, 0, show (Just DiagnosticSeverity_Error))] (summary unparsed)
+            assertBool (show unparsed) (all (T.isInfixOf "':'" . (^. L.message)) unparsed)
+    , testCase "a library file links the libraries it depends on, and completes their names and its directories" $ do
+        dir <- libraryProject root
+        TIO.writeFile (dir </> "uses.agda-lib") "name: uses\ninclude: src\ndepend: helper\n"
+        TIO.writeFile (dir </> "typing.agda-lib") "name: typing\ninclude: s\ndepend: hel\n\n"
+        session root do
+          uses <- openDoc ("libs" </> "uses.agda-lib") agdaLib
+          defs <- getDefinitions uses (Position 2 10)
+          links <- request SMethod_TextDocumentDocumentLink (DocumentLinkParams Nothing Nothing uses)
+          described <- getHover uses (Position 2 2)
+          typing <- openDoc ("libs" </> "typing.agda-lib") agdaLib
+          depends <- getCompletions typing (Position 2 11)
+          includes <- getCompletions typing (Position 1 10)
+          fieldNames <- getCompletions typing (Position 3 0)
+          liftIO do
+            case defs of
+              InL (Definition (InR [Location uri _])) -> assertBool (show uri) ("installed/helper.agda-lib" `T.isSuffixOf` getUri uri)
+              other -> assertFailure (show other)
+            let targets = case links ^. L.result of
+                  Right (InL ls) -> [maybe "" getUri (l ^. L.target) | l <- ls]
+                  _ -> []
+            assertBool (show targets) (case targets of [t] -> "installed/helper.agda-lib" `T.isSuffixOf` t; _ -> False)
+            assertBool (show described) ("libraries whose modules" `T.isInfixOf` hoverText described)
+            assertEqual "depend" ["helper", "helper-1.0"] (sort (map (^. L.label) depends))
+            assertEqual "include" ["src"] (map (^. L.label) includes)
+            assertEqual "fields" ["flags"] (map (^. L.label) fieldNames)
+    , testCase "code actions fill an empty library file, and create one for a module that no library file covers" $ do
+        dir <- libraryProject root
+        TIO.writeFile (dir </> "empty.agda-lib") "-- nothing yet\n"
+        tmp <- getTemporaryDirectory >>= canonicalizePath
+        let outside = tmp </> "agda-lsp-tests-outside"
+        removePathForcibly outside
+        createDirectoryIfMissing True (outside </> "Top" </> "Sub")
+        TIO.writeFile (outside </> "Top" </> "Sub" </> "Mod.agda") "module Sub.Mod where\n"
+        session root do
+          empty <- openDoc ("libs" </> "empty.agda-lib") agdaLib
+          fill <- getCodeActions empty (Range (Position 0 0) (Position 0 0))
+          uncovered <- openDoc (outside </> "Top" </> "Sub" </> "Mod.agda") agda
+          create <- getCodeActions uncovered (Range (Position 0 0) (Position 0 0))
+          (covered, _) <- openChecked "Goals.agda"
+          none <- getCodeActions covered (Range (Position 0 0) (Position 0 0))
+          liftIO do
+            let filled = [e ^. L.newText | InR a <- fill, a ^. L.title == "Fill in a minimal library file", Just w <- [a ^. L.edit], Just changes <- [w ^. L.changes], e <- concat (M.elems changes)]
+            assertEqual "fill" ["name: empty\ninclude: .\n"] filled
+            let created = [(c ^. L.uri, [e ^. L.newText | InL d <- changes, InL e <- d ^. L.edits]) | InR a <- create, Just w <- [a ^. L.edit], Just changes <- [w ^. L.documentChanges], InR (InL c) <- changes]
+            case created of
+              [(uri, texts)] -> do
+                assertBool (show uri) ("Top/Top.agda-lib" `T.isSuffixOf` getUri uri)
+                assertEqual "contents" ["name: Top\ninclude: .\n"] texts
+              other -> assertFailure (show other)
+            assertEqual "covered" [] [a ^. L.title | InR a <- none, "Create " `T.isPrefixOf` (a ^. L.title)]
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

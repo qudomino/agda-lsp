@@ -14,6 +14,7 @@ import Agda.Interaction.Response (GiveResult (..), MakeCaseVariant (..), Respons
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Pretty (prettyShow)
 import Agda.Syntax.Position (Range)
+import AgdaLsp.Agda.Compat (constraintsCommand)
 import AgdaLsp.Text
 import Data.Char (isSpace)
 import Data.List (find)
@@ -81,7 +82,7 @@ interactionFor :: Request -> FilePath -> Maybe (Int, Range) -> T.Text -> Either 
 interactionFor r file goal input = case (reqCommand r, goal) of
   ("load", _) -> Right (Cmd_load file [])
   ("metas", _) -> Right (Cmd_metas rw)
-  ("constraints", _) -> Right (Cmd_constraints rw)
+  ("constraints", _) -> Right (constraintsCommand rw)
   ("solveAll", _) -> Right (Cmd_solveAll rw)
   ("autoAll", _) -> Right (Cmd_autoAll rw)
   ("inferToplevel", _) -> Right (Cmd_infer_toplevel rw s)

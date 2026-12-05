@@ -22,6 +22,7 @@ import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
+import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
 import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
@@ -760,9 +761,9 @@ aspectLabel = \case
   Asp.Name Nothing _ -> Just "name"
   Asp.Name (Just k) _ -> Just (nameKindLabel k)
   Asp.Pragma -> Just "pragma"
-  Asp.URL _ -> Just "link"
   Asp.Background -> Nothing
   Asp.Markup -> Nothing
+  other -> Compat.aspectLabel other
 
 nameKindLabel :: Asp.NameKind -> T.Text
 nameKindLabel = \case

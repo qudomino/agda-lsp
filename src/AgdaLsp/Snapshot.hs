@@ -22,7 +22,7 @@ module AgdaLsp.Snapshot
   , plainly
   ) where
 
-import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), moduleToSource)
+import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), moduleToSource, refreshInverseScope, warningNameString)
 import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
@@ -69,7 +69,6 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Agda.Interaction.Options.Warnings (warningNameToString)
 import Agda.TypeChecking.Errors.Names (typeErrorString)
 import Control.DeepSeq (NFData)
 import Data.Foldable qualified as F
@@ -239,7 +238,7 @@ takeSnapshot index file version text result goalTypes = do
           pure txt
     (names, symbols, (clauses, moduleParams)) <- localScope do
       setScope inside
-      recomputeInverseScope
+      refreshInverseScope
       found <- nameInfos record index modules own wanted
       let here = moduleText (iTopLevelModuleName iface)
           writtenAt d = do
@@ -498,7 +497,7 @@ warningDiag file w = do
   let sev = case classifyWarning (tcWarning w) of
         ErrorWarnings -> SevError
         AllWarnings -> SevWarning
-  pure (located file (tcWarningRange w) sev (Just (T.pack (warningNameToString (warningName (tcWarning w))))) (afterHeader (T.pack (tcWarningString w))))
+  pure (located file (tcWarningRange w) sev (Just (T.pack (warningNameString (warningName (tcWarning w))))) (afterHeader (T.pack (tcWarningString w))))
 
 located :: FilePath -> P.Range -> Severity -> Maybe T.Text -> T.Text -> Diag
 located file r sev code body =

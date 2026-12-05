@@ -2,9 +2,20 @@ module AgdaLsp.Agda.Compat
   ( AbstractModule (..)
   , AbstractName (..)
   , KindOfName (..)
+  , constraintsCommand
   , currentHighlighting
+  , refreshInverseScope
+  , aspectLabel
+  , warningNameString
+  , TCStateRef
+  , newTCStateRef
+  , readTCStateRef
+  , writeTCStateRef
+  , prettyGoals
   , getBackends
+  , mdOnlyAgdaBlocks
   , moduleToSource
+  , parseModule
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
@@ -27,6 +38,20 @@ import Agda.TypeChecking.Pretty qualified as TCP
 import Agda.Utils.FileName (AbsolutePath)
 import Agda.Utils.DocTree (treeToTextNoAnn)
 import Data.Text qualified as T
+import Agda.Syntax.Common.Aspect qualified as Asp
+import Agda.TypeChecking.Monad qualified as TCM
+import Agda.Interaction.Options.Warnings (WarningName, warningNameToString)
+import Agda.Utils.IORef.Strict qualified as Strict
+import Agda.TypeChecking.Monad (TCState)
+import Agda.Interaction.Response (Goals)
+import Agda.Interaction.Base (Interaction, Rewrite)
+import Agda.Interaction.Base qualified as IB
+import Agda.Interaction.Options (CommandLineOptions, optMdOnlyAgdaBlocks)
+import Agda.Syntax.Concrete qualified as C
+import Agda.Syntax.Concrete.Attribute (Attributes)
+import Agda.Syntax.Parser (PM, moduleParser, parseFile)
+import Agda.Syntax.Common (FileType)
+import Agda.Syntax.Position (RangeFile)
 import Control.Monad.State (evalStateT, lift)
 
 setCurrentFilePath :: AbsolutePath -> CommandM ()
@@ -59,4 +84,39 @@ moduleToSource = useTC stModuleToSourceId
 runningInfoText :: Response -> Maybe T.Text
 runningInfoText = \case
   Resp_RunningInfo _ msg -> Just (treeToTextNoAnn msg)
+  _ -> Nothing
+
+mdOnlyAgdaBlocks :: CommandLineOptions -> Bool
+mdOnlyAgdaBlocks = optMdOnlyAgdaBlocks
+
+parseModule :: Bool -> RangeFile -> String -> PM ((C.Module, Attributes), FileType)
+parseModule mdOnly = parseFile mdOnly moduleParser
+
+constraintsCommand :: Rewrite -> Interaction
+constraintsCommand = IB.Cmd_constraints
+
+type TCStateRef = Strict.IORef TCState
+
+newTCStateRef :: TCState -> IO TCStateRef
+newTCStateRef = Strict.newIORef
+
+readTCStateRef :: TCStateRef -> IO TCState
+readTCStateRef = Strict.readIORef
+
+writeTCStateRef :: TCStateRef -> TCState -> IO ()
+writeTCStateRef = Strict.writeIORef
+
+prettyGoals :: Goals -> TCM Doc
+prettyGoals = EmacsTop.prettyGoals
+
+warningNameString :: WarningName -> String
+warningNameString = warningNameToString
+
+refreshInverseScope :: TCM ()
+refreshInverseScope = TCM.recomputeInverseScope
+
+-- | The label of an aspect that only some versions of Agda have.
+aspectLabel :: Asp.Aspect -> Maybe T.Text
+aspectLabel = \case
+  Asp.URL _ -> Just "link"
   _ -> Nothing

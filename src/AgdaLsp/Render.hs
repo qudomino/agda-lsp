@@ -4,8 +4,8 @@ import Prelude hiding (null)
 
 import Agda.Interaction.Base (ComputeMode (..))
 import Agda.Interaction.BasicOps qualified as B
-import Agda.Interaction.EmacsTop (explainWhyInScope, prettyGoals, prettyTypeOfMeta)
-import AgdaLsp.Agda.Compat (prettyInferredType, prettyInfoError, prettyNormalForm)
+import Agda.Interaction.EmacsTop (explainWhyInScope, prettyTypeOfMeta)
+import AgdaLsp.Agda.Compat (prettyGoals, prettyInferredType, prettyInfoError, prettyNormalForm)
 import Agda.Interaction.Response (DisplayInfo, DisplayInfo_boot (..), GoalDisplayInfo_boot (..), GoalTypeAux (..), ResponseContextEntry (..))
 import Agda.Syntax.Common (Arg (..), InteractionId, ModalPolarity (..), getCohesion, getModalPolarity, getQuantity, getRelevance, inverseComposeRelevance, isInstance, isRelevant, modPolarityAnn, moreQuantity)
 import Agda.Syntax.Concrete.Name qualified as C (LensInScope (..), NameInScope (..))
@@ -29,12 +29,9 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.List qualified as List
 import Data.Map.Strict qualified as M
-import Data.HashMap.Strict qualified as HMap
 import Data.Maybe (catMaybes, isJust, listToMaybe, maybeToList)
 import Data.Set qualified as S
-import Agda.Syntax.Abstract.Name (nameBindingSite, qnameName)
 import Agda.Syntax.Internal (ConHead (..))
-import Agda.Syntax.Position (posPos, rStart, rangeModule)
 import Data.Text qualified as T
 
 data Block = Flow Doc | Table [(Doc, Doc)]
@@ -146,10 +143,16 @@ contextRows ii rev ctx = withInteractionId ii do
         : [(text (prettyShow x), "=" <+> v) | v <- maybeToList value]
 
 heading :: String -> Doc
-heading = annotate (empty {Asp.aspect = Just Asp.Markup, Asp.note = "heading"}) . text
+heading = annotate (markup "heading") . text
 
 label :: String -> Doc
-label = annotate (empty {Asp.aspect = Just Asp.Markup, Asp.note = "label"}) . text
+label = annotate (markup "label") . text
+
+markup :: String -> Asp.Aspects
+markup role = Asp.Aspects {Asp.aspect = Just Asp.Markup, Asp.otherAspects = S.empty, Asp.note = role, Asp.definitionSite = Nothing, Asp.tokenBased = Asp.NotOnlyTokenBased}
+
+meaningful :: Asp.Aspects -> Bool
+meaningful a = isJust (Asp.aspect a) || not (S.null (Asp.otherAspects a)) || not (List.null (Asp.note a)) || isJust (Asp.definitionSite a)
 
 timed :: CPUTime -> Doc
 timed time = "Time:" <+> pretty time
@@ -209,7 +212,7 @@ nameKindOf = \case
 annotatedText :: Doc -> [(T.Text, Maybe Asp.Aspects)]
 annotatedText doc = reverse (snd (execState (P.renderDecoratedM open close piece (pure ()) doc) ([], [])))
   where
-    open a = modify \(stack, out) -> (if null a then Nothing : stack else Just a : stack, out)
+    open a = modify \(stack, out) -> (if meaningful a then Just a : stack else Nothing : stack, out)
     close _ = modify \(stack, out) -> (drop 1 stack, out)
     piece "" = pure ()
     piece t = modify \(stack, out) -> (stack, (T.pack t, listToMaybe (catMaybes stack)) : out)

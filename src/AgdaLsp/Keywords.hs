@@ -4,7 +4,8 @@
 --   keywords; the tests check that no keyword of that Agda is missing.
 module AgdaLsp.Keywords (keywordCandidates, lexedKeywords, keywords) where
 
-import Agda.Syntax.Parser (moduleParser, parse, parseFile, runPMIO, tokensParser)
+import Agda.Syntax.Parser (parse, runPMIO, tokensParser)
+import AgdaLsp.Agda.Compat (parseModule)
 import Agda.Syntax.Position (mkRangeFile)
 import Agda.Utils.FileName (mkAbsolute)
 import Agda.Syntax.Parser.Tokens (Keyword, Token (..))
@@ -30,7 +31,7 @@ lexedKeywords words' = fmap concat . forM words' $ \w -> do
     Right (TokKeyword k _ : _, _) -> pure [(w, Just k)]
     Right (_, _) -> do
       let file = mkRangeFile (mkAbsolute "/A.agda") Nothing
-      (parsed, _) <- runPMIO (parseFile False moduleParser file ("module A where\nopen import B renaming (x " <> T.unpack w <> " y)\n"))
+      (parsed, _) <- runPMIO (parseModule False file ("module A where\nopen import B renaming (x " <> T.unpack w <> " y)\n"))
       pure [(w, Nothing) | Right _ <- [parsed]]
     Left _ -> pure []
 

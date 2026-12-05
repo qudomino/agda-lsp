@@ -12,7 +12,7 @@ module AgdaLsp.Agda.Session
   , runInteractionCommand
   ) where
 
-import AgdaLsp.Agda.Compat (currentHighlighting, getBackends, runningInfoText, setBackends, setCurrentFilePath)
+import AgdaLsp.Agda.Compat (TCStateRef, currentHighlighting, newTCStateRef, readTCStateRef, writeTCStateRef, getBackends, mdOnlyAgdaBlocks, parseModule, runningInfoText, setBackends, setCurrentFilePath)
 import Agda.Utils.Lens (over, set, (^.))
 import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
@@ -25,13 +25,12 @@ import Agda.Interaction.Options
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.Syntax.Concrete qualified as C
-import Agda.Syntax.Parser (moduleNameParser, moduleParser, parse, parseFile)
+import Agda.Syntax.Parser (moduleNameParser, parse)
 import Agda.Syntax.Position (beginningOfFile, getRange, mkRangeFile, rangeFromAbsolutePath)
 import Agda.Syntax.TopLevelModuleName
 import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Warnings (warning)
 import Agda.Utils.FileName (absolute, filePath)
-import Agda.Utils.IORef.Strict qualified as Strict
 import Agda.Syntax.Concrete.Name (isNoName)
 import Agda.Utils.Singleton (singleton)
 import Agda.Utils.Time (getClockTime)
@@ -58,7 +57,7 @@ import System.IO (hClose, openBinaryTempFile)
 
 data Session = Session
   { sesLock :: MVar ()
-  , sesTC :: Strict.IORef TCState
+  , sesTC :: TCStateRef
   , sesFresh :: CommandState
   , sesSaved :: IORef (M.Map FilePath (TCState, CommandState))
   , sesGood :: IORef (M.Map FilePath (TCState, CommandState))
@@ -70,7 +69,7 @@ data Session = Session
 
 newSession :: IO Session
 newSession = do
-  ref <- Strict.newIORef =<< initStateIO
+  ref <- newTCStateRef =<< initStateIO
   out <- newIORef []
   hl <- newIORef mempty
   queue <- CommandQueue <$> newTChanIO <*> newTVarIO Nothing
@@ -117,16 +116,16 @@ inLastGoodState s = inState s (sesGood s)
 inState :: Session -> IORef (M.Map FilePath (TCState, CommandState)) -> FilePath -> CommandM a -> IO a
 inState s states file act = withMVar (sesLock s) \_ -> (`finally` writeIORef (sesActive s) Nothing) do
   writeIORef (sesActive s) (Just file)
-  before <- Strict.readIORef (sesTC s)
+  before <- readTCStateRef (sesTC s)
   saved <- M.lookup file <$> readIORef states
   start <- case saved of
     Just (st, cs) -> do
-      Strict.writeIORef (sesTC s) (set lensPersistentState (before ^. lensPersistentState) st)
+      writeTCStateRef (sesTC s) (set lensPersistentState (before ^. lensPersistentState) st)
       pure cs
     Nothing -> pure (sesFresh s)
   writeIORef (sesOutput s) []
-  (a, cs) <- runTC s (runStateT act start) `onException` Strict.writeIORef (sesTC s) before
-  after <- Strict.readIORef (sesTC s)
+  (a, cs) <- runTC s (runStateT act start) `onException` writeTCStateRef (sesTC s) before
+  after <- readTCStateRef (sesTC s)
   if isJust (theCurrentFile cs)
     then do
       modifyIORef' (sesSaved s) (M.insert file (after, cs))
@@ -216,11 +215,11 @@ parseSourceText f sourceFile text = do
   let rf0 = mkRangeFile f Nothing
       txt = T.unpack text
   setCurrentRange (beginningOfFile rf0) do
-    mdOnly <- optMdOnlyAgdaBlocks <$> commandLineOptions
-    name0 <- moduleNameOf f . fst . fst =<< runPMDropWarnings (parseFile mdOnly moduleParser rf0 txt)
+    mdOnly <- mdOnlyAgdaBlocks <$> commandLineOptions
+    name0 <- moduleNameOf f . fst . fst =<< runPMDropWarnings (parseModule mdOnly rf0 txt)
     let rf = mkRangeFile f (Just name0)
     setCurrentRange (beginningOfFile rf) do
-      ((parsed, attrs), fileType) <- runPM (parseFile mdOnly moduleParser rf txt)
+      ((parsed, attrs), fileType) <- runPM (parseModule mdOnly rf txt)
       name <- moduleNameOf f parsed
       libs <- getAgdaLibFiles f name
       pure

@@ -680,15 +680,17 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
+    "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --tsconfig=tsconfig.webview.json --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --skip-license"
+    "package": "vsce package --skip-license",
+    "test": "npm run compile && node test/panel.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.106.0",
     "@vscode/vsce": "^3.2.0",
     "esbuild": "^0.24.2",
+    "happy-dom": "^15.11.7",
     "preact": "^10.25.4",
     "typescript": "^5.6.0"
   },

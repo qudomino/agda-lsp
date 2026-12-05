@@ -320,6 +320,8 @@ otherwise the command offers to create one with the version in use.
   the panel's own goals and errors. When the list is asked for directly
   (show goals), the panel shows it until the document is next checked, after
   which it would describe an older text.
+- Hovers: rendered from `agda/hover`, with each name that has a definition
+  site as a command link (`agda-lsp.openDefinition`) to its definition.
 - Commands: all of the above, with the Emacs mode's key chords in Agda files
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an

@@ -35,6 +35,18 @@ export function isAgda(document: vscode.TextDocument | undefined): boolean {
   return document !== undefined && agdaLanguages.includes(document.languageId);
 }
 
+/** Opens the current place of a definition that a document's snapshot names. */
+export async function openDefinition(c: LanguageClient, from: vscode.Uri, definition: { file: string; module: string; offset: number }): Promise<void> {
+  const location = await c
+    .sendRequest<{ uri: string; range: Range } | null>("agda/location", { uri: c.code2ProtocolConverter.asUri(from), ...definition })
+    .catch(() => null);
+  if (!location) return;
+  const uri = c.protocol2CodeConverter.asUri(location.uri);
+  const range = c.protocol2CodeConverter.asRange(location.range);
+  const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
+  await vscode.window.showTextDocument(uri, { selection: new vscode.Range(range.start, range.start), viewColumn: editor?.viewColumn });
+}
+
 export class GoalView implements vscode.WebviewViewProvider {
   static readonly id = "agda-lsp.goals";
 
@@ -178,14 +190,7 @@ export class GoalView implements vscode.WebviewViewProvider {
   private async open(file: string, module: string, offset: number): Promise<void> {
     const c = this.client();
     if (!c || !this.shown) return;
-    const location = await c
-      .sendRequest<{ uri: string; range: Range } | null>("agda/location", { uri: c.code2ProtocolConverter.asUri(this.shown.uri), file, module, offset })
-      .catch(() => null);
-    if (!location) return;
-    const uri = c.protocol2CodeConverter.asUri(location.uri);
-    const range = c.protocol2CodeConverter.asRange(location.range);
-    const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
-    await vscode.window.showTextDocument(uri, { selection: new vscode.Range(range.start, range.start), viewColumn: editor?.viewColumn });
+    await openDefinition(c, this.shown.uri, { file, module, offset });
   }
 
   private async select(range: Range): Promise<void> {

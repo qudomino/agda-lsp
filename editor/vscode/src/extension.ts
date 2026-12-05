@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
 import { Decorations } from "./decorations";
-import { agdaLanguages, GoalView, Goals, isAgda } from "./panel";
+import { agdaLanguages, GoalView, Goals, isAgda, openDefinition } from "./panel";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
@@ -127,12 +127,15 @@ async function richHover(document: vscode.TextDocument, position: vscode.Positio
   const palette = await hoverStyles();
   const markdown = new vscode.MarkdownString();
   markdown.supportHtml = true;
+  markdown.isTrusted = { enabledCommands: ["agda-lsp.openDefinition"] };
+  const link = (definition: { file: string; module: string; offset: number }) =>
+    `command:agda-lsp.openDefinition?${encodeURIComponent(JSON.stringify([{ from: document.uri.toString(), ...definition }]))}`;
   for (const part of rich.parts) {
     if ("text" in part) {
       markdown.appendMarkdown(`${part.text}\n\n`);
       continue;
     }
-    markdown.appendMarkdown(`${codeHtml(part.code, palette)}\n\n`);
+    markdown.appendMarkdown(`${codeHtml(part.code, palette, link)}\n\n`);
   }
   return new vscode.Hover(markdown, c.protocol2CodeConverter.asRange(rich.range));
 }
@@ -534,6 +537,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       );
   });
   register("showPanel", () => view?.show(true));
+  register("openDefinition", async (a?: { from: string; file: string; module: string; offset: number }) => {
+    if (a && client?.isRunning()) await openDefinition(client, vscode.Uri.parse(a.from), { file: a.file, module: a.module, offset: a.offset });
+  });
   register("setRewrite", setRewrite);
   register("chooseAgda", chooseAgda);
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);

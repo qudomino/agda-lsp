@@ -53,6 +53,7 @@ panel. See `docs/DESIGN.md` for how it works.
   list of all goals and errors is not shown after a command that edits the
   text, since the panel's own goals and errors are updated by the next
   check; asked for directly, it is shown until the document is next checked.
+- Names in hovers link to their definition.
 
 ## Building
 

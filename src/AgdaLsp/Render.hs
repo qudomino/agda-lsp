@@ -258,8 +258,12 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
              ]
 
-nameSegments :: Maybe Asp.Aspect -> T.Text -> [J.Value]
-nameSegments aspect t = let (qualifiers, name) = qualified t in qualifiers <> [J.object (styled aspect name)]
+-- | A name's segments, the last part of it linked to its definition, given
+--   as its file, offset and module.
+nameSegments :: Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
+nameSegments aspect definition t =
+  let (qualifiers, name) = qualified t
+   in qualifiers <> [J.object (styled aspect name <> ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]])]
 
 qualified :: T.Text -> ([J.Value], T.Text)
 qualified t = case T.splitOn "." t of

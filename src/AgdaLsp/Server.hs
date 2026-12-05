@@ -888,7 +888,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
 
 data Part = Code [Piece] | Prose T.Text
 
-data Piece = Plain T.Text | Typed T.Text | Named (Maybe Asp.Aspect) T.Text
+data Piece = Plain T.Text | Typed T.Text | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
 hoverParts :: Snapshot -> Maybe T.Text -> Int -> Maybe (Range, [Part])
 hoverParts s probed off = case goalAt s off of
@@ -903,11 +903,15 @@ hoverParts s probed off = case goalAt s off of
     t <- tokenAt s off
     let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
         noteText = [Prose (tokNote t) | not (T.null (tokNote t))]
+        linked known = do
+          site <- tokDef t
+          file <- known <|> dsFile site
+          Just (file, dsPos site, dsModule site)
         nameText = case tokDef t >>= (`M.lookup` snapNames s) of
-          Just n -> [Code [Named (tokAspect t) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
+          Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
           Nothing -> case tokAspect t of
             Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- maybe probed Just (boundType s t) -> [Code [Named (tokAspect t) name, Plain " : ", Typed ty], Prose "*bound variable*"]
+              | Just ty <- maybe probed Just (boundType s t) -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
             Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
             Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
             aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
@@ -923,7 +927,7 @@ hoverAt s probed off = do
       pieceText = \case
         Plain t -> t
         Typed t -> t
-        Named _ t -> t
+        Named _ _ t -> t
   Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
 
 richHover :: Snapshot -> Maybe T.Text -> Int -> J.Value
@@ -943,7 +947,7 @@ richHover s probed off = case hoverParts s probed off of
     segments = \case
       Plain t -> [J.object ["text" .= t]]
       Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
-      Named aspect t -> nameSegments aspect t
+      Named aspect definition t -> nameSegments aspect definition t
 
 aspectLabel :: Asp.Aspect -> Maybe T.Text
 aspectLabel = \case

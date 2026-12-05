@@ -712,6 +712,20 @@
           ]
         }
       }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "agda-lsp",
+        "required": [
+          "build"
+        ],
+        "properties": {
+          "build": {
+            "type": "string",
+            "description": "The Agda version or commit to build agda-lsp for."
+          }
+        }
+      }
     ]
   },
   "scripts": {

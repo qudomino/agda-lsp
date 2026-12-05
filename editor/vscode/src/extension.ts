@@ -119,14 +119,16 @@ async function build(id: string): Promise<void> {
     void vscode.window.showErrorMessage(`Set agda-lsp.sourceDirectory to the agda-lsp repository, or run scripts/install.sh --agda ${id} --no-extension there.`);
     return;
   }
-  const terminal = vscode.window.createTerminal({ name: `agda-lsp for Agda ${id}`, cwd: source });
-  terminal.show();
-  terminal.sendText(`./scripts/install.sh --agda ${id} --no-extension; exit`);
-  const done = vscode.window.onDidCloseTerminal((t) => {
-    if (t !== terminal) return;
+  const execution = new vscode.ProcessExecution(path.join(source, "scripts", "install.sh"), ["--agda", id, "--no-extension"], { cwd: source });
+  const task = new vscode.Task({ type: "agda-lsp", build: id }, vscode.workspace.workspaceFolders?.[0] ?? vscode.TaskScope.Workspace, `build agda-lsp for Agda ${id}`, "agda-lsp", execution);
+  let running: vscode.TaskExecution | undefined;
+  const done = vscode.tasks.onDidEndTaskProcess((e) => {
+    if (e.execution !== running) return;
     done.dispose();
-    void restart();
+    if (e.exitCode === 0) void restart();
+    else void vscode.window.showErrorMessage(`Building agda-lsp for Agda ${id} failed; its output is in the task's terminal.`);
   });
+  running = await vscode.tasks.executeTask(task);
 }
 
 async function chooseAgda(): Promise<void> {

@@ -1,4 +1,4 @@
-packages: .
+packages: . vendor/lsp
 with-compiler: ghc-9.10.3
 
 package Agda

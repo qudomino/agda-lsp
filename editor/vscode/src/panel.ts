@@ -110,7 +110,7 @@ export class GoalView implements vscode.WebviewViewProvider {
     const position = c.code2ProtocolConverter.asPosition(editor.selection.active);
     const rewrite = this.rewrite();
     try {
-      const goals = await c.sendRequest<Goals>("agda/goals", { textDocument, position });
+      const goals = await c.sendRequest<Goals>("agda/goals", { textDocument, position, rewrite });
       const goal = goals.current === null ? null : await c.sendRequest<unknown>("agda/goal", { textDocument, position, rewrite });
       if (generation !== this.generation) return;
       this.shown = { uri: editor.document.uri, goals };

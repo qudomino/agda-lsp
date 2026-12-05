@@ -39,7 +39,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -366,6 +366,18 @@ tests root =
           assertEqual "not loaded" (Just False) (g ^? key "loaded" . _Bool)
           assertBool (show g) (length (g ^.. key "goals" . values) >= 3)
           assertBool (T.unpack after) ("plus-zero m = m + zero" `T.isInfixOf` after)
+    , testCase "the goal list follows the normalisation asked for" $ session root do
+        (doc, _) <- openChecked "Norm.agda"
+        plainGoals <- goals doc (Position 0 0)
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) (J.object ["textDocument" .= doc, "position" .= Position 0 0, "rewrite" .= ("AsIs" :: T.Text)])
+        asIs <- either (fail . show) pure (r ^. L.result)
+        liftIO do
+          assertEqual "simplified" ["ℕ"] (plainGoals ^.. key "goals" . values . key "type" . _String)
+          assertEqual "as is" ["T two"] (asIs ^.. key "goals" . values . key "type" . _String)
+    , testCase "positions are right in a file with CRLF line endings" $ session root do
+        liftIO (TIO.writeFile (root </> "Crlf.agda") "module Crlf where\r\n\r\nopen import Nat\r\n\r\nbad : ℕ\r\nbad = zeroo\r\n")
+        (_, diags) <- openChecked "Crlf.agda"
+        liftIO $ assertBool (show diags) (any (\d -> d ^. L.range . L.start == Position 5 6) diags)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

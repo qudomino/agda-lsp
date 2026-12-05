@@ -250,10 +250,23 @@ handlers srv =
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
         case J.parseEither goalsParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
-          Right (uri, pos) -> fromSnapshot srv uri \found -> do
-            info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
+          Right (uri, pos, rw) -> fromSnapshot srv uri \found -> do
             checking <- liftIO (M.member (toNormalizedUri uri) <$> readMVar (srvChecks srv))
-            respond (Right (goalsResult found info pos checking))
+            case (found, rw, uriToFilePath uri) of
+              (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
+                outcome <- liftIO . try . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+                  _ <- takeResponses (srvSession srv)
+                  _ <- runInteractionCommand file (Cmd_metas r)
+                  encodeDisplayed =<< takeResponses (srvSession srv)
+                let info = case outcome :: Either SomeException [J.Value] of
+                      Right (v : _) -> Just v
+                      _ -> Nothing
+                    types = M.fromList (maybe [] goalTypesOf info)
+                    retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types} | g <- snapGoals s]}
+                respond (Right (goalsResult (Just retyped) info pos checking))
+              _ -> do
+                info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
+                respond (Right (goalsResult found info pos checking))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) \req respond ->
         case J.parseEither goalParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -391,12 +404,7 @@ checkText session args file version text previous = inDocument session file do
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
-          goalTypes =
-            [ (fromIntegral n, t)
-            | g <- info ^.. key "info" . key "visibleGoals" . values
-            , Just n <- [g ^? key "constraintObj" . key "id" . _Integer]
-            , Just t <- [g ^? key "type" . _String]
-            ]
+          goalTypes = goalTypesOf info
       snap <- takeSnapshot file version text result goalTypes
       pure (snap, info)
     Left err -> do
@@ -438,6 +446,14 @@ progressiveHighlighting srv nuri ti = go 0
           refreshTokens
           go (IM.size toks)
         else go shown
+
+goalTypesOf :: J.Value -> [(Int, T.Text)]
+goalTypesOf info =
+  [ (fromIntegral n, t)
+  | g <- info ^.. key "info" . key "visibleGoals" . values
+  , Just n <- [g ^? key "constraintObj" . key "id" . _Integer]
+  , Just t <- [g ^? key "type" . _String]
+  ]
 
 synchronous :: IO a -> IO (Either SomeException a)
 synchronous act =
@@ -887,8 +903,9 @@ currentSnapshot srv nuri = do
       check srv nuri
       liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
 
-goalsParams :: J.Value -> J.Parser (Uri, Maybe Position)
-goalsParams = J.withObject "agda/goals" \o -> (,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..:? "position"
+goalsParams :: J.Value -> J.Parser (Uri, Maybe Position, Maybe Rewrite)
+goalsParams = J.withObject "agda/goals" \o ->
+  (,,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..:? "position" <*> (fmap rewriteOf <$> o J..:? "rewrite")
 
 goalParams :: J.Value -> J.Parser (Uri, Position, Rewrite)
 goalParams = J.withObject "agda/goal" \o ->

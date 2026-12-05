@@ -21,7 +21,8 @@ li.current { background: var(--vscode-list-inactiveSelectionBackground); }
 .warning { color: var(--vscode-editorWarning-foreground); }
 .error { color: var(--vscode-errorForeground); }
 .heading { display: block; font-family: var(--vscode-font-family); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 8px 0 2px; border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
-.name { cursor: pointer; }
+.name, .link { cursor: pointer; }
+.link:hover { text-decoration: underline; }
 .name:hover { text-decoration: underline; }
 button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; padding: 2px 8px; border-radius: 2px; cursor: pointer; font-size: 0.9em; }
 button:hover { background: var(--vscode-button-secondaryHoverBackground); }

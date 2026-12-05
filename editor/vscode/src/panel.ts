@@ -25,7 +25,9 @@ type Message =
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
   | { kind: "open"; file: string; module: string; offset: number }
-  | { kind: "describe"; id: number; module: string; offset: number };
+  | { kind: "describe"; id: number; module: string; offset: number }
+  | { kind: "select"; range: Range }
+  | { kind: "goto"; place: { file: string; line: number; column: number; endLine: number; endColumn: number } };
 
 export const agdaLanguages = ["agda", "lagda-md", "lagda-tex", "lagda-rst", "lagda-org", "lagda-typ", "lagda-tree"];
 
@@ -101,6 +103,12 @@ export class GoalView implements vscode.WebviewViewProvider {
           break;
         case "describe":
           void this.describe(m.id, m.module, m.offset);
+          break;
+        case "select":
+          void this.select(m.range);
+          break;
+        case "goto":
+          void this.goto(m.place);
           break;
       }
     });
@@ -178,6 +186,33 @@ export class GoalView implements vscode.WebviewViewProvider {
     const range = c.protocol2CodeConverter.asRange(location.range);
     const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
     await vscode.window.showTextDocument(uri, { selection: new vscode.Range(range.start, range.start), viewColumn: editor?.viewColumn });
+  }
+
+  private async select(range: Range): Promise<void> {
+    const c = this.client();
+    if (!c || !this.shown) return;
+    await this.showIn(this.shown.uri, c.protocol2CodeConverter.asRange(range));
+  }
+
+  private async goto(place: { file: string; line: number; column: number; endLine: number; endColumn: number }): Promise<void> {
+    const uri = vscode.Uri.file(place.file);
+    const document = await vscode.workspace.openTextDocument(uri).then(
+      (d) => d,
+      () => undefined,
+    );
+    if (!document) return;
+    const at = (line: number, column: number) => {
+      const l = Math.min(Math.max(line - 1, 0), document.lineCount - 1);
+      const units = [...document.lineAt(l).text].slice(0, Math.max(column - 1, 0)).join("").length;
+      return new vscode.Position(l, units);
+    };
+    await this.showIn(uri, new vscode.Range(at(place.line, place.column), at(place.endLine, place.endColumn)));
+  }
+
+  private async showIn(uri: vscode.Uri, range: vscode.Range): Promise<void> {
+    const column = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString())?.viewColumn;
+    const editor = await vscode.window.showTextDocument(uri, { selection: range, viewColumn: column });
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
 
   private async reveal(id: number): Promise<void> {

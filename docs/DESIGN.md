@@ -309,10 +309,12 @@ otherwise the command offers to create one with the version in use.
 - Starts the server for the workspace's Agda (above).
 - Goals panel: a webview in the side bar listing the document's goals, with
   the type and context of the goal under the cursor, a normalise toggle, and
-  click to jump to a goal. Agda aligns a context, and the names of module
-  contents and search results, by padding names with spaces, which assumes
-  every character is one column wide; the server sends these rows as table
-  cells instead, and the panel lays them out as a grid. Commands that edit the text (give, refine, case split, …) also
+  click to jump to a goal, an error, or a place Agda prints in its output
+  (`file:line.column-column`, columns counted in code points). Agda aligns a
+  context, and the names of module contents and search results, by padding
+  names with spaces, which assumes every character is one column wide; the
+  server sends these rows as table cells instead, and the panel lays them out
+  as a grid. Commands that edit the text (give, refine, case split, …) also
   make Agda display its list of all goals and errors (`AllGoalsWarnings`);
   the panel does not show that list, since the check after the edit updates
   the panel's own goals and errors. When the list is asked for directly

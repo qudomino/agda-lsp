@@ -48,10 +48,11 @@ panel. See `docs/DESIGN.md` for how it works.
   modules it is checking), the goal under the cursor with its context, all
   goals, errors and warnings, and the output of the last command, rendered
   as Agda prints them, in the theme's colours, with names that link to
-  their definition and show their type on hover. Agda's list of all goals
-  and errors is not shown after a command that edits the text, since the
-  panel's own goals and errors are updated by the next check; asked for
-  directly, it is shown until the document is next checked.
+  their definition and show their type on hover. The places of errors, and
+  the places Agda prints (`File.agda:17.21-22`), are links to them. Agda's
+  list of all goals and errors is not shown after a command that edits the
+  text, since the panel's own goals and errors are updated by the next
+  check; asked for directly, it is shown until the document is next checked.
 
 ## Building
 

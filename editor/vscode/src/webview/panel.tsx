@@ -127,7 +127,9 @@ type Outgoing =
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
   | { kind: "open"; file: string; module: string; offset: number }
-  | { kind: "describe"; id: number; module: string; offset: number };
+  | { kind: "describe"; id: number; module: string; offset: number }
+  | { kind: "select"; range: Range }
+  | { kind: "goto"; place: Place };
 
 declare function acquireVsCodeApi(): { postMessage(message: Outgoing): void };
 
@@ -205,6 +207,50 @@ function styleOf(styles: Record<string, Style>, segment: Segment): Record<string
 
 type Dispatch = (action: Action) => void;
 
+/** A place in a file as Agda prints it: 1-based lines and columns, the columns counted in code points. */
+interface Place {
+  file: string;
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+}
+
+const placePattern = /((?:[A-Za-z]:)?[^\s:()[\]"]+\.(?:agda|lagda(?:\.[A-Za-z]+)?)):(\d+)\.(\d+)(?:-(?:(\d+)\.)?(\d+))?/g;
+
+function places(text: string): (string | { text: string; place: Place })[] {
+  const pieces: (string | { text: string; place: Place })[] = [];
+  let last = 0;
+  for (const m of text.matchAll(placePattern)) {
+    const at = m.index ?? 0;
+    if (at > last) pieces.push(text.slice(last, at));
+    const line = Number(m[2]);
+    const column = Number(m[3]);
+    const endLine = m[4] ? Number(m[4]) : line;
+    const endColumn = m[5] ? Number(m[5]) : column;
+    pieces.push({ text: m[0], place: { file: m[1], line, column, endLine, endColumn } });
+    last = at + m[0].length;
+  }
+  if (last < text.length) pieces.push(text.slice(last));
+  return pieces;
+}
+
+function Linked({ text }: { text: string }) {
+  return (
+    <>
+      {places(text).map((piece, i) =>
+        typeof piece === "string" ? (
+          piece
+        ) : (
+          <span key={i} class="link" title="Go to this place" onClick={() => vscode.postMessage({ kind: "goto", place: piece.place })}>
+            {piece.text}
+          </span>
+        ),
+      )}
+    </>
+  );
+}
+
 function Segments({ segments, styles, dispatch }: { segments: Segment[]; styles: Record<string, Style>; dispatch: Dispatch }) {
   let afterHeading = false;
   return (
@@ -244,7 +290,7 @@ function Segments({ segments, styles, dispatch }: { segments: Segment[]; styles:
         if (!definition)
           return (
             <span key={i} style={styleOf(styles, segment)}>
-              {text}
+              <Linked text={text} />
             </span>
           );
         return (
@@ -276,7 +322,12 @@ function Response({ response, styles, dispatch }: { response: AgdaResponse; styl
         <Segments segments={response.rendered.segments} styles={styles} dispatch={dispatch} />
       </pre>
     );
-  if (response.kind === "RunningInfo") return <pre class="dim">{response.message}</pre>;
+  if (response.kind === "RunningInfo")
+    return (
+      <pre class="dim">
+        <Linked text={response.message ?? ""} />
+      </pre>
+    );
   if (response.kind === "Mimer") return <pre>{response.solution ? `Solution: ${response.solution}` : "No solution found."}</pre>;
   return <pre>{JSON.stringify(response.info ?? response)}</pre>;
 }
@@ -343,8 +394,12 @@ function Problems({ goals }: { goals: Goals }) {
       <h3>Errors and warnings</h3>
       {diagnostics.map((d, i) => (
         <pre key={i} class={d.severity === "SevError" ? "error" : "warning"}>
-          {d.range ? <span class="place">{`${d.range.start.line + 1}:${d.range.start.character + 1}`}</span> : null}
-          {d.message}
+          {d.range ? (
+            <span class="place link" title="Go to this place" onClick={() => d.range && vscode.postMessage({ kind: "select", range: d.range })}>
+              {`${d.range.start.line + 1}:${d.range.start.character + 1}`}
+            </span>
+          ) : null}
+          <Linked text={d.message} />
         </pre>
       ))}
     </>

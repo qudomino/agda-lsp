@@ -333,6 +333,16 @@ tests root =
         liftIO do
           assertBool (show messages) (any ("Checking Progress" `T.isInfixOf`) messages)
           assertEqual (show progress) (Just True) (last progress ^? key "done" . _Bool)
+    , testCase "a change on disk to an imported module checks its importers again" $ session root do
+        liftIO (TIO.writeFile (root </> "Dep.agda") "module Dep where\n\ndata D : Set where\n  d : D\n")
+        liftIO (TIO.writeFile (root </> "User.agda") "module User where\n\nopen import Dep\n\nx : D\nx = d\n")
+        (_, before) <- openChecked "User.agda"
+        liftIO (TIO.writeFile (root </> "Dep.agda") "module Dep where\n\ndata D : Set where\n  e : D\n")
+        sendNotification SMethod_WorkspaceDidChangeWatchedFiles (DidChangeWatchedFilesParams [FileEvent (filePathToUri (root </> "Dep.agda")) FileChangeType_Changed])
+        after <- waitForDiagnostics
+        liftIO do
+          assertEqual "before" [] before
+          assertBool (show after) (any (("d" `T.isInfixOf`) . (^. L.message)) after)
     , testCase "unsaved text leaves the module's interface file as it was" $ session root do
         liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
         (doc, _) <- openChecked "Iface.agda"

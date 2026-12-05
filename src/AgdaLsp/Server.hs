@@ -38,7 +38,7 @@ import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
 import Data.Set qualified as Set
@@ -49,8 +49,8 @@ import Language.LSP.Protocol.Message hiding (Request)
 import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
-import System.Directory (doesFileExist, withCurrentDirectory)
-import System.FilePath (takeDirectory, takeFileName)
+import System.Directory (canonicalizePath, doesFileExist, withCurrentDirectory)
+import System.FilePath (takeDirectory, takeExtension, takeFileName)
 import System.Timeout (timeout)
 
 data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
@@ -69,6 +69,7 @@ data Server = Server
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
+  , srvWatching :: TVar Bool
   }
 
 type Lsp = LspM Config
@@ -76,7 +77,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -104,12 +105,14 @@ run = do
 handlers :: Server -> Handlers Lsp
 handlers srv =
   mconcat
-    [ notificationHandler SMethod_Initialized \_ -> pure ()
+    [ notificationHandler SMethod_Initialized \_ -> watchFiles srv
     , notificationHandler SMethod_WorkspaceDidChangeConfiguration \_ -> pure ()
     , notificationHandler SMethod_SetTrace \_ -> pure ()
     , notificationHandler SMethod_TextDocumentDidOpen \msg -> schedule srv True (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
     , notificationHandler SMethod_TextDocumentDidChange \msg -> changed srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
-    , notificationHandler SMethod_TextDocumentDidSave \msg -> rescheduleImporters srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidSave \msg -> do
+        watching <- liftIO (readTVarIO (srvWatching srv))
+        unless watching (mapM_ (changedOnDisk srv . pure) (uriToFilePath (msg ^. L.params . L.textDocument . L.uri)))
     , notificationHandler SMethod_TextDocumentDidClose \msg -> closed srv (msg ^. L.params . L.textDocument . L.uri)
     , requestHandler SMethod_TextDocumentHover \req respond -> do
         let p = req ^. L.params
@@ -349,12 +352,27 @@ changed srv nuri = do
           refreshTokens
     _ -> schedule srv False nuri
 
-rescheduleImporters :: Server -> NormalizedUri -> Lsp ()
-rescheduleImporters srv nuri = do
+watchFiles :: Server -> Lsp ()
+watchFiles srv = do
+  let watcher glob = FileSystemWatcher (GlobPattern (InL (Pattern glob))) Nothing
+      globs = ["**/*.agda", "**/*.lagda", "**/*.lagda.md", "**/*.lagda.tex", "**/*.lagda.rst", "**/*.lagda.org", "**/*.lagda.typ", "**/*.lagda.tree", "**/*.agda-lib"]
+  token <- registerCapability mempty SMethod_WorkspaceDidChangeWatchedFiles (DidChangeWatchedFilesRegistrationOptions (map watcher globs)) \msg ->
+    changedOnDisk srv (mapMaybe (uriToFilePath . (^. L.uri)) (msg ^. L.params . L.changes))
+  liftIO (atomically (writeTVar (srvWatching srv) (isJust token)))
+
+-- | Checks again the open documents whose files changed on disk, at once,
+--   and after them the open documents importing those files; a change to a
+--   library file checks every open document again.
+changedOnDisk :: Server -> [FilePath] -> Lsp ()
+changedOnDisk srv files = do
+  canonical <- liftIO (Set.fromList . concat <$> mapM (\f -> (\c -> [f, c]) <$> canonicalizePath f) files)
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
-  forM_ (uriToFilePath (fromNormalizedUri nuri)) \file ->
-    forM_ (M.toList snaps) \(u, s) ->
-      when (u /= nuri && Set.member file (snapImports s)) (schedule srv True u)
+  let library = any ((== ".agda-lib") . takeExtension) files
+      own u = maybe False (`Set.member` canonical) (uriToFilePath (fromNormalizedUri u))
+      changed = [u | u <- M.keys snaps, library || own u]
+      importers = [u | (u, s) <- M.toList snaps, not (own u), not library, not (Set.disjoint canonical (snapImports s))]
+  mapM_ (schedule srv True) changed
+  mapM_ (schedule srv False) importers
 
 closed :: Server -> Uri -> Lsp ()
 closed srv uri = do

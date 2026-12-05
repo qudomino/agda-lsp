@@ -32,7 +32,13 @@ A check of a document:
 
 Imported modules are read from disk. Unsaved changes in an open document reach
 the documents importing it only once saved; this keeps the interfaces in the
-project's `_build` the single source of truth for imports.
+project's `_build` the single source of truth for imports. The server asks the
+client to watch Agda files and `.agda-lib` files (dynamic registration of
+`workspace/didChangeWatchedFiles`); when one changes on disk, whether saved in
+the editor or written by another program, the open documents for that file are
+checked again at once and the open documents importing it after a debounce,
+and a changed library file checks every open document again. Without watching,
+saving in the editor does the same.
 
 Cancelling a check (a newer change arrived) interrupts the worker with an
 asynchronous exception and restores the state saved before the check, as

@@ -185,7 +185,7 @@ chosen in the panel. A key binding can pass another one to a command:
 
 - An open document is checked with its unsaved text, but the modules it
   imports are read from disk: save a module for the modules importing it to
-  see its changes.
+  see its changes. Changes made on disk by other programs are picked up too.
 - References and rename cover the documents that are open; rename refuses
   names that other modules could use.
 - The first hover on a variable bound by a lambda or let checks the file

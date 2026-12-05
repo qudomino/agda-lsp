@@ -18,7 +18,8 @@ panel. See `docs/DESIGN.md` for how it works.
   coverage, dead code, …) and the holes as backgrounds; goal numbers after
   the holes.
 - Hover: the type and kind of names, the type of bound variables (pattern,
-  lambda, let and module parameters), and the goal and context of a hole.
+  lambda, let and module parameters), the goal and context of a hole, and
+  for any other token its kind (keyword, pragma, symbol, …).
 - Go to definition, references and highlights of a name, document and
   workspace symbols, folding, rename of local names, completion of keywords,
   names in scope, qualified names and local variables.

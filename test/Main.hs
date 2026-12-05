@@ -142,6 +142,16 @@ tests root =
         liftIO do
           assertBool (rendered hover) (seg "Qualified" "namespace" && seg "double" "function")
           assertBool (rendered hover) (seg "N" "namespace" && seg "ℕ" "type")
+    , testCase "hover names the kind of a keyword, a pragma and a symbol" $ session root do
+        (doc, _) <- openChecked "Qualified.agda"
+        text <- documentContents doc
+        keyword <- getHover doc (positionOf "import" text)
+        pragma <- getHover doc (positionOf "BUILTIN" text)
+        symbol <- getHover doc (positionOf "→ N" text)
+        liftIO do
+          assertEqual "keyword" "*keyword*" (hoverText keyword)
+          assertEqual "pragma" "*pragma*" (hoverText pragma)
+          assertEqual "symbol" "*symbol*" (hoverText symbol)
     , testCase "hover shows the type and kind of a name from another module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

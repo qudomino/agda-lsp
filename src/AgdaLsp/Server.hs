@@ -588,7 +588,8 @@ hoverParts s probed off = case goalAt s off of
             Just (Asp.Name (Just Asp.Bound) _)
               | Just ty <- maybe probed Just (boundType s t) -> [Code [Named (tokAspect t) name, Plain " : ", Typed ty], Prose "*bound variable*"]
             Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
-            _ -> []
+            Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
+            aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
         parts = nameText <> noteText
     if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
 
@@ -622,6 +623,21 @@ richHover s probed off = case hoverParts s probed off of
       Plain t -> [J.object ["text" .= t]]
       Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
       Named aspect t -> nameSegments aspect t
+
+aspectLabel :: Asp.Aspect -> Maybe T.Text
+aspectLabel = \case
+  Asp.Comment -> Just "comment"
+  Asp.Keyword -> Just "keyword"
+  Asp.String -> Just "string"
+  Asp.Number -> Just "number"
+  Asp.Hole -> Just "hole"
+  Asp.Symbol -> Just "symbol"
+  Asp.PrimitiveType -> Just "primitive type"
+  Asp.Name Nothing _ -> Just "name"
+  Asp.Name (Just k) _ -> Just (nameKindLabel k)
+  Asp.Pragma -> Just "pragma"
+  Asp.Background -> Nothing
+  Asp.Markup -> Nothing
 
 nameKindLabel :: Asp.NameKind -> T.Text
 nameKindLabel = \case

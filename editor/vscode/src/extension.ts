@@ -10,7 +10,7 @@ import { shortenGoalType } from "./inlayHints";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
-import { ancestors, findVersionFile, idOf, installedServers, matchedAgda, resolve, Server, Settings, versionFileName } from "./versions";
+import { ancestors, distinctServers, findVersionFile, idOf, installedServers, matchedAgda, output, resolve, Server, Settings, versionFileName } from "./versions";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
@@ -157,7 +157,14 @@ async function build(id: string): Promise<void> {
 }
 
 async function chooseAgda(): Promise<void> {
-  const servers = installedServers(config().get<string>("server.path", "agda-lsp"));
+  const servers = await Promise.all(
+    distinctServers(installedServers(config().get<string>("server.path", "agda-lsp"))).map(async (s) => ({
+      ...s,
+      agda: /^\d+\.\d+/.test(s.id)
+        ? undefined
+        : await output(s.path, ["--agda", "--version"]).then((o) => /Agda version (\d+(?:\.\d+)*)/.exec(o)?.[1]).catch(() => undefined),
+    })),
+  );
   type Item = vscode.QuickPickItem & { action: () => Thenable<void> };
   const target = vscode.workspace.workspaceFolders ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
   const set = async (agdaVersion: string, agda: string) => {
@@ -170,8 +177,9 @@ async function chooseAgda(): Promise<void> {
       if (picked?.[0]) await set("", picked[0].fsPath);
     } },
     ...servers.map((s) => ({
-      label: `Agda ${s.id}`,
-      description: s.path,
+      label: s.agda ? `Agda ${s.agda} in development, commit ${s.id}` : `Agda ${s.id}`,
+      description: s.aliases.length ? `also for an agda built from commit ${s.aliases.join(", ")}` : undefined,
+      detail: s.path,
       action: async () => {
         if (current?.versionFile) fs.writeFileSync(current.versionFile, `${s.id}\n`);
         else {

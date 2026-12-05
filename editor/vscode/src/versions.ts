@@ -50,7 +50,7 @@ export function findVersionFile(dir: string): { file: string; id: string } | und
   return undefined;
 }
 
-function output(command: string, args: string[]): Promise<string> {
+export function output(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) =>
     execFile(command, args, { timeout: 60000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.toString()))),
   );
@@ -99,6 +99,31 @@ export function installedServers(serverPath: string): { id: string; path: string
     }
   }
   return [...found].map(([id, p]) => ({ id, path: p })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * The installed servers, each once: names that lead to the same file (a
+ * release's server is also linked under the commit of its git tag) are
+ * listed as aliases of the release's name; releases come first, newest first.
+ */
+export function distinctServers(servers: { id: string; path: string }[]): { id: string; path: string; aliases: string[] }[] {
+  const groups = new Map<string, { id: string; path: string }[]>();
+  for (const s of servers) {
+    let real = s.path;
+    try {
+      real = fs.realpathSync(s.path);
+    } catch {
+      real = s.path;
+    }
+    groups.set(real, [...(groups.get(real) ?? []), s]);
+  }
+  const isRelease = (id: string) => /^\d+\.\d+/.test(id);
+  return [...groups.values()]
+    .map((group) => {
+      const named = group.find((s) => isRelease(s.id)) ?? group[0];
+      return { id: named.id, path: named.path, aliases: group.filter((s) => s !== named).map((s) => s.id) };
+    })
+    .sort((a, b) => (isRelease(a.id) === isRelease(b.id) ? b.id.localeCompare(a.id, undefined, { numeric: true }) : isRelease(a.id) ? -1 : 1));
 }
 
 function serverFor(serverPath: string, id: string): string | undefined {

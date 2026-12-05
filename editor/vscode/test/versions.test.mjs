@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-const { findVersionFile, idOf, matchedAgda, resolve } = createRequire(import.meta.url)("../out/versions.js");
+const { distinctServers, findVersionFile, idOf, matchedAgda, resolve } = createRequire(import.meta.url)("../out/versions.js");
 
 assert.equal(idOf("2.9.0-a0fa0bc"), "a0fa0bc");
 assert.equal(idOf("2.9.0"), "2.9.0");
@@ -69,4 +69,13 @@ fs.rmSync(dir, { recursive: true });
 assert.equal(matchedAgda({ agdaVersion: "bb9e13d", versionScope: 1, agda: "/a/agda-2.9", agdaScope: 1 }), "/a/agda-2.9", "agdaVersion beside agda corrects its commit");
 assert.equal(matchedAgda({ agdaVersion: "2.9.0", versionScope: 2, agda: "/a/agda-2.9", agdaScope: 1 }), "", "a workspace's agdaVersion does not take the user's agda");
 assert.equal(matchedAgda({ agdaVersion: "", versionScope: 0, agda: "/a/agda-2.9", agdaScope: 1 }), "/a/agda-2.9", "agda alone is used");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agda-lsp-servers-"));
+  for (const v of ["2.8.0", "2.9.0", "bb9e13d"]) fs.writeFileSync(path.join(dir, `agda-lsp-${v}`), v);
+  fs.symlinkSync("agda-lsp-2.9.0", path.join(dir, "agda-lsp-da046d6"));
+  fs.symlinkSync("agda-lsp-2.8.0", path.join(dir, "agda-lsp-3d04bac"));
+  const listed = distinctServers(["2.8.0", "2.9.0", "3d04bac", "bb9e13d", "da046d6"].map((id) => ({ id, path: path.join(dir, `agda-lsp-${id}`) })));
+  assert.deepEqual(listed.map((s) => [s.id, s.aliases]), [["2.9.0", ["da046d6"]], ["2.8.0", ["3d04bac"]], ["bb9e13d", []]], "each server once, under its release, newest first");
+  fs.rmSync(dir, { recursive: true });
+}
 console.log("versions: passed");

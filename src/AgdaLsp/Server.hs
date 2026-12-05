@@ -562,7 +562,7 @@ encodeDisplayed sites rs = lift do
             kinds <- siteKinds sites (blockDocs blocks)
             let segments = \case
                   Flow doc -> segmentsJSON modules kinds doc
-                  Table rows -> [J.object ["text" .= ("" :: T.Text), "table" .= [[segmentsJSON modules kinds name, segmentsJSON modules kinds rest] | (name, rest) <- rows]]]
+                  Table rows -> [J.object ["text" .= ("" :: T.Text), "table" .= [[segmentsJSON modules kinds name, segmentsJSON modules kinds separator, segmentsJSON modules kinds rest] | (name, separator, rest) <- rows]]]
             pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= concatMap segments blocks]) o))
           Nothing -> pure v
       _ -> pure v

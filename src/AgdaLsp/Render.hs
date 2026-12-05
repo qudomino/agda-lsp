@@ -36,12 +36,13 @@ import Data.Set qualified as S
 import Agda.Syntax.Internal (ConHead (..))
 import Data.Text qualified as T
 
-data Block = Flow Doc | Table [(Doc, Doc)]
+-- | Rows of a name, the separator after it (@:@ or @=@), and its type or value.
+data Block = Flow Doc | Table [(Doc, Doc, Doc)]
 
 blockDocs :: [Block] -> [Doc]
 blockDocs = concatMap \case
   Flow d -> [d]
-  Table rows -> concat [[n, d] | (n, d) <- rows]
+  Table rows -> concat [[n, d] | (n, _, d) <- rows]
 
 -- | The type of each visible goal of the goal list, printed in the goal's
 --   context as 'Agda.Interaction.BasicOps.prettyGoals' prints the goal; a goal
@@ -85,12 +86,12 @@ displayDoc = \case
   Info_ModuleContents modules tel types -> do
     rows <- localTCState $ addContext tel $ forM types \(x, t) -> do
       d <- TCP.prettyTCM t
-      pure (pretty x, ":" <+> d)
+      pure (pretty x, ":", d)
     pure ("Module contents", [Flow (vcat ["Modules", nest 2 (vcat (map pretty modules)), "Names"]), Table rows])
   Info_SearchAbout hits names -> do
     rows <- forM hits \(x, t) -> do
       d <- TCP.prettyTCM t
-      pure (pretty x, ":" <+> d)
+      pure (pretty x, ":", d)
     pure ("Search about", [Flow ("Definitions about" <+> text (List.intercalate ", " (words names))), Table rows])
   Info_WhyInScope why -> flow . ("Scope info",) =<< explainWhyInScope why
   Info_Context ii ctx -> ("Context",) . pure . Table <$> localTCState (contextRows ii False ctx)
@@ -132,7 +133,7 @@ displayDoc = \case
 
 -- | The rows of 'Agda.Interaction.EmacsTop.prettyResponseContext', before
 --   it aligns them with spaces.
-contextRows :: InteractionId -> Bool -> [ResponseContextEntry] -> TCM [(Doc, Doc)]
+contextRows :: InteractionId -> Bool -> [ResponseContextEntry] -> TCM [(Doc, Doc, Doc)]
 contextRows ii rev ctx = withInteractionId ii do
   modality <- currentModality
   concat . applyWhen rev reverse <$> forM ctx \(ResponseContextEntry n x (Arg ai expr) letv nis) -> do
@@ -154,8 +155,8 @@ contextRows ii rev ctx = withInteractionId ii do
     ty <- prettyATop expr
     value <- traverse prettyATop letv
     pure $
-      (text (attribute ++ ctxName), ":" <+> ty <+> (if null extras then empty else " " <+> parens (fsep (punctuate comma extras))))
-        : [(text (prettyShow x), "=" <+> v) | v <- maybeToList value]
+      (text (attribute ++ ctxName), ":", ty <+> (if null extras then empty else " " <+> parens (fsep (punctuate comma extras))))
+        : [(text (prettyShow x), "=", v) | v <- maybeToList value]
 
 heading :: String -> Doc
 heading = annotate (markup "heading") . text

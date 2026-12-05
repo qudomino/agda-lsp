@@ -1133,7 +1133,7 @@ tests root =
         out <- run doc (positionOf "{! m + zero !}" text) "goalTypeContext" []
         let rows = out ^.. key "responses" . values . key "rendered" . key "segments" . values . key "table" . values
             cellText cell = T.concat (cell ^.. values . key "text" . _String)
-        liftIO $ assertEqual (rendered out) [["m", ": ℕ"]] [map cellText (row ^.. values) | row <- rows]
+        liftIO $ assertEqual (rendered out) [["m", ":", "ℕ"]] [map cellText (row ^.. values) | row <- rows]
     , testCase "goal display commands: goal type, context, with inferred and checked type, module contents" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

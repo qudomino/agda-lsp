@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
@@ -31,7 +33,31 @@ const clientOptions: LanguageClientOptions = {
   synchronize: { configurationSection: "agda-lsp" },
 };
 
+function serverBinary(): string | undefined {
+  const command = config().get<string>("server.path", "agda-lsp");
+  if (path.isAbsolute(command)) return command;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const candidate = path.join(dir, command);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+let watched: string | undefined;
+
+function watchServer(): void {
+  const binary = serverBinary();
+  if (binary === watched) return;
+  if (watched) fs.unwatchFile(watched);
+  watched = binary;
+  if (!binary) return;
+  fs.watchFile(binary, { interval: 2000 }, (now, before) => {
+    if (now.mtimeMs !== before.mtimeMs && now.size > 0) void restart();
+  });
+}
+
 async function start(): Promise<void> {
+  watchServer();
   client = new LanguageClient("agda-lsp", "Agda", serverOptions(), clientOptions);
   try {
     await client.start();
@@ -236,5 +262,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export function deactivate(): Promise<void> {
+  if (watched) fs.unwatchFile(watched);
   return stop();
 }

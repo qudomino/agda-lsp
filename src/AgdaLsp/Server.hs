@@ -35,6 +35,7 @@ import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, toException, try)
 import Data.Bifunctor (bimap)
+import Data.Functor ((<&>))
 import GHC.Generics (Generic)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
@@ -190,15 +191,30 @@ handlers srv =
           snaps <- liftIO (readTVarIO (srvSnapshots srv))
           let target = found >>= \s -> tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef
               includeDecl = p ^. L.context . L.includeDeclaration
-          respond . Right . InL $ case target of
-            Nothing -> []
-            Just site ->
-              [ Location (fromNormalizedUri u) (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t))
-              | (u, s) <- M.toList snaps
-              , t <- IM.elems (snapTokens s)
-              , tokDef t == Just site
-              , includeDecl || not (tokHere t)
-              ]
+              wanted t site = sameSite (tokDef t) site && (includeDecl || not (tokHere t))
+          case (target, found) of
+            (Just site, Just s) | Just _ <- dsFile site, Just file <- uriToFilePath (p ^. L.textDocument . L.uri) -> inBackground do
+              closedUses <- liftIO (synchronous (closedModuleUses srv file (indexedText (snapText s))))
+              respond . Right . InL $
+                [ Location (fromNormalizedUri u) (rangeOfOffsets (snapText o) (tokFrom t) (tokTo t))
+                | (u, o) <- M.toList snaps
+                , t <- IM.elems (snapTokens o)
+                , wanted t site
+                ]
+                  <> [ Location (filePathToUri f) (rangeOfOffsets (ixText ix) (tokFrom t) (tokTo t))
+                     | Right uses <- [closedUses]
+                     , (f, ix) <- uses
+                     , t <- IM.elems (ixTokens ix)
+                     , wanted t site
+                     ]
+            (Just site, _) ->
+              respond . Right . InL $
+                [ Location (fromNormalizedUri u) (rangeOfOffsets (snapText o) (tokFrom t) (tokTo t))
+                | (u, o) <- M.toList snaps
+                , t <- IM.elems (snapTokens o)
+                , wanted t site
+                ]
+            _ -> respond (Right (InL []))
     , requestHandler SMethod_TextDocumentDocumentSymbol \req respond ->
         fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
           respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
@@ -374,6 +390,11 @@ handlers srv =
         respond (Right J.Null)
     ]
 
+-- | Whether a token refers to the definition at a site, whichever way the
+--   site's file was found.
+sameSite :: Maybe DefSite -> DefSite -> Bool
+sameSite d site = fmap (\x -> (dsModule x, dsPos x)) d == Just (dsModule site, dsPos site)
+
 diagnosticIn :: TextIndex -> Diag -> Diagnostic
 diagnosticIn ti d =
   Diagnostic
@@ -401,6 +422,17 @@ projectFiles srv file text = do
   snaps <- readTVarIO (srvSnapshots srv)
   open <- forM (M.toList snaps) \(u, snap) -> forM (uriToFilePath (fromNormalizedUri u)) \f -> (,snap) <$> canonicalizePath f
   pure (files, M.fromList (catMaybes open))
+
+-- | The uses of names in the modules of a file's project that are not open,
+--   for those without errors.
+closedModuleUses :: Server -> FilePath -> T.Text -> IO [(FilePath, Indexed)]
+closedModuleUses srv file text = do
+  (files, open) <- projectFiles srv file text
+  found <- forM [f | f <- files, M.notMember f open] \f ->
+    synchronous (upToDate srv f) <&> \case
+      Right (Fresh ix) -> Just (f, ix)
+      _ -> Nothing
+  pure (catMaybes found)
 
 -- | Checks the modules of a document's project that are not open, as far as
 --   their interfaces are out of date, and reports their errors and warnings.

@@ -123,7 +123,7 @@ there. The goals result says when it describes an older text.
 | Diagnostics | snapshot |
 | Semantic tokens | snapshot tokens: name kinds, keywords, literals, comments, holes |
 | Go to definition | definition site of the token under the cursor |
-| References | tokens with the same definition site, in all open documents' snapshots |
+| References | tokens with the same definition site, in all open documents' snapshots and the project's other modules (below) |
 | Hover | name: kind and type; hole: goal and context |
 | Document symbols | snapshot symbols |
 | Completion | keywords and names in scope |
@@ -154,6 +154,8 @@ loaded interface, by the interface's full hash.
   each under the session's lock, so that checks of open documents are not
   held up for more than one module, and publishes their warnings, or the
   error that stopped them, for their files.
+- **References** add the uses in those modules to those in the open
+  documents.
 
 ## Agda's commands
 

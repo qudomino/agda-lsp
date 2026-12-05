@@ -32,7 +32,8 @@ panel. See `docs/DESIGN.md` for how it works.
   file's project (the include directories of its `.agda-lib`, or its project
   root) that are not open, as importing them would: a module whose interface
   and imports are up to date is read from its interface, and the others are
-  checked. Their errors and warnings appear in Problems.
+  checked. Their errors and warnings appear in Problems. References include
+  the uses in those modules.
 - Every command of Agda's Emacs mode, run by Agda's own implementation: give,
   refine, introduce, elaborate and give, case split, auto, solve, helper
   function, goal type and context (with inferred or checked type), infer,
@@ -213,7 +214,9 @@ normalisation is asked for. A key binding can pass another one to a command:
 - An open document is checked with its unsaved text, but the modules it
   imports are read from disk: save a module for the modules importing it to
   see its changes. Changes made on disk by other programs are picked up too.
-- References and rename cover the documents that are open; rename refuses
-  names that other modules could use.
+- Rename covers the documents that are open, and refuses names that other
+  modules could use.
+- References in the modules that are not open come from importing them; a
+  module with errors contributes none until it is fixed.
 - The first hover on a variable bound by a lambda or let checks the file
   once more.

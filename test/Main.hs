@@ -445,6 +445,27 @@ tests root =
                   [(takeFileName f, d ^. L.code) | Just f <- [uriToFilePath (n ^. L.params . L.uri)], d <- n ^. L.params . L.diagnostics]
                 _ -> []
           liftIO $ assertEqual "problems" [("Broken.agda", Just (InR "NotInScope"))] (concatMap diagnosticsIn messages)
+    , testCase "references include the uses in modules that are not open" $ do
+        _ <- smallProject root "referenced"
+        session root do
+          doc <- openDoc ("referenced" </> "Thing.agda") agda
+          _ <- waitForDiagnostics
+          _ <- request SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.checkProject" (Just [J.object ["uri" .= (doc ^. L.uri)]]))
+          text <- documentContents doc
+          refs <- getReferences doc (positionOf "thing :" text) False
+          liftIO $ assertEqual "files" ["UsesAlias.agda", "UsesThing.agda", "UsesThing.agda"] (sort [takeFileName f | l <- refs, Just f <- [uriToFilePath (l ^. L.uri)]])
+    , testCase "after the defining module changes, the uses in modules that are not open are found where it now is" $ do
+        dir <- smallProject root "moved"
+        session root do
+          other <- openDoc ("moved" </> "UsesAlias.agda") agda
+          _ <- waitForDiagnostics
+          _ <- request SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.checkProject" (Just [J.object ["uri" .= (other ^. L.uri)]]))
+          liftIO (TIO.writeFile (dir </> "Thing.agda") "module Thing where\n\n-- moved\n-- down\n\ndata T : Set where\n  thing : T\n")
+          doc <- openDoc ("moved" </> "Thing.agda") agda
+          _ <- waitForDiagnostics
+          text <- documentContents doc
+          refs <- getReferences doc (positionOf "thing :" text) False
+          liftIO $ assertEqual "files" ["UsesThing.agda", "UsesThing.agda"] (sort [takeFileName f | l <- refs, Just f <- [uriToFilePath (l ^. L.uri)]])
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

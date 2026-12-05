@@ -5,6 +5,7 @@ module AgdaLsp.Snapshot
   , NameInfo (..)
   , Goal (..)
   , Diag (..)
+  , Fix (..)
   , Severity (..)
   , Symbol (..)
   , Entry (..)
@@ -31,7 +32,7 @@ import Agda.Interaction.Imports (CheckResult, Source (..), crInterface, crSource
 import Agda.Syntax.Concrete qualified as C (Module (..))
 import Agda.Syntax.Concrete.Generic (foldDecl)
 import Agda.Syntax.Abstract.Name qualified as A
-import Agda.Syntax.Common (InteractionId (..), unArg)
+import Agda.Syntax.Common (InteractionId (..), NamedArg, unArg)
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.Syntax.Common.Pretty (prettyShow, render)
 import Agda.Syntax.Position qualified as P
@@ -54,7 +55,9 @@ import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
-import Agda.Syntax.Internal (Clause (..), Dom, Type, telToList, unDom)
+import Agda.Syntax.Internal (Clause (..), DeBruijnPattern, Dom, Telescope, Type, telToList, unDom)
+import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
+import Agda.Utils.Null (empty)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
@@ -121,6 +124,15 @@ data Diag = Diag
   , diagSeverity :: Severity
   , diagMessage :: T.Text
   , diagCode :: Maybe T.Text
+  , diagFixes :: [Fix]
+  }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
+
+-- | A quick fix: replacements of the text from an offset to another.
+data Fix = Fix
+  { fixTitle :: T.Text
+  , fixEdits :: [(Int, Int, T.Text)]
   }
   deriving stock (Generic)
   deriving anyclass (NFData)
@@ -177,7 +189,7 @@ remapSnapshot move version text s =
     , snapTokens = IM.fromList [(tokFrom t', t') | t <- IM.elems (snapTokens s), Just t' <- [token t]]
     , snapNames = M.fromList [(site d, n) | (d, n) <- M.toList (snapNames s)]
     , snapGoals = [g {goalFrom = a, goalTo = b} | g <- snapGoals s, Just (a, b) <- [range (goalFrom g, goalTo g)]]
-    , snapDiagnostics = [d {diagRange = r} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
+    , snapDiagnostics = [d {diagRange = r, diagFixes = mapMaybe fix (diagFixes d)} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
     , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
     , snapBound = M.fromList [(a, ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
@@ -190,6 +202,9 @@ remapSnapshot move version text s =
     token t = do
       (a, b) <- range (tokFrom t, tokTo t)
       Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
+    fix f = do
+      edits <- forM (fixEdits f) \(a, b, new) -> (\(a', b') -> (a', b', new)) <$> range (a, b)
+      Just f {fixEdits = edits}
     symbol sym = do
       (a, b) <- range (symFrom sym, symTo sym)
       Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
@@ -257,7 +272,7 @@ takeSnapshot index file version text result goalTypes = do
         let n = interactionId ii
         Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
     warnings <- getAllWarnings AllWarnings
-    diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
+    diags <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))
     docs <- liftIO (readIORef recorded)
     kinds <- siteKinds index (M.elems docs) `catchError` \_ -> pure M.empty
@@ -414,7 +429,7 @@ failedSnapshot file version text err shown previous = do
   let tokens = highlighting modules (shown <> lexical)
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
-  diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
+  diags <- mapM (warningDiag file (indexText text)) (filter (shownIn file) (Set.toList warnings))
   loaded <- case err of
     TypeError _ atError _ ->
       localTCState (putTC atError >> moduleFiles >>= \mods -> transitiveImports mods (Set.toList (atError ^. stImportedModules)))
@@ -492,17 +507,37 @@ shownIn file w = case tcWarning w of
   UnsolvedInteractionMetas {} -> False
   _ -> isJust (offsetsIn file (tcWarningRange w))
 
-warningDiag :: FilePath -> TCWarning -> TCM Diag
-warningDiag file w = do
+warningDiag :: FilePath -> TextIndex -> TCWarning -> TCM Diag
+warningDiag file ti w = do
   let sev = case classifyWarning (tcWarning w) of
         ErrorWarnings -> SevError
         AllWarnings -> SevWarning
-  pure (located file (tcWarningRange w) sev (Just (T.pack (warningNameString (warningName (tcWarning w))))) (afterHeader (T.pack (tcWarningString w))))
+  fixes <- case tcWarning w of
+    CoverageIssue f pss -> missingClauses file ti (tcWarningRange w) f (F.toList pss) `catchError` \_ -> pure []
+    _ -> pure []
+  pure (located file (tcWarningRange w) sev (Just (T.pack (warningNameString (warningName (tcWarning w))))) (afterHeader (T.pack (tcWarningString w)))) {diagFixes = fixes}
+
+-- | The clauses that coverage checking found missing, as Agda prints them in
+--   its warning, inserted after the function's last clause with a hole.
+missingClauses :: FilePath -> TextIndex -> P.Range -> A.QName -> [(Telescope, [NamedArg DeBruijnPattern])] -> TCM [Fix]
+missingClauses file ti r f pss = do
+  defn <- theDef <$> getConstInfo f
+  case (offsetsIn file r, P.rStart r) of
+    (Just (_, to), Just start) | not (isExtendedLambda defn || isWithFunction defn) -> do
+      cases <- forM pss \(tel, ps) -> T.pack . render <$> prettyTCM (NamedClause f True (empty {clauseTel = tel, namedClausePats = ps}))
+      let indent = T.replicate (fromIntegral (P.posCol start) - 1) " "
+          end = to + T.length (T.takeWhile (/= '\n') (T.drop (to - 1) (indexedText ti)))
+          clause c = "\n" <> indent <> T.intercalate ("\n" <> indent <> "  ") (T.lines c) <> " = ?"
+          title = case cases of
+            [_] -> "Add the missing clause"
+            _ -> "Add the " <> T.pack (show (length cases)) <> " missing clauses"
+      pure [Fix title [(end, end, T.concat (map clause cases))]]
+    _ -> pure []
 
 located :: FilePath -> P.Range -> Severity -> Maybe T.Text -> T.Text -> Diag
 located file r sev code body =
   let place = offsetsIn file r
-   in Diag place sev (if isJust place then body else withPlace file r body) code
+   in Diag place sev (if isJust place then body else withPlace file r body) code []
 
 -- | The text of a warning or type error after its first line, the header
 --   Agda puts above it (range, severity and name; 'Agda.TypeChecking.Warnings.warning'_'

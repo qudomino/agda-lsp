@@ -220,14 +220,15 @@ handlers srv =
             start = p ^. L.range . L.start
         fromSnapshot srv uri \found ->
           respond . Right . InL $ case found of
-            Just s
-              | (snapLoaded s || snapLastGood s)
-              , Just _ <- goalAt s (positionToOffset (snapText s) start) ->
-                  [ InR (codeAction uri start c)
-                  | c <- commands
-                  , csName c `elem` ["give", "refine", "makeCase", "autoOne", "elaborateGive", "solveOne", "intro"]
-                  ]
-            _ -> []
+            Just s ->
+              map InR (fixActions uri s (p ^. L.range))
+                <> [ InR (codeAction uri start c)
+                   | snapLoaded s || snapLastGood s
+                   , Just _ <- [goalAt s (positionToOffset (snapText s) start)]
+                   , c <- commands
+                   , csName c `elem` ["give", "refine", "makeCase", "autoOne", "elaborateGive", "solveOne", "intro"]
+                   ]
+            Nothing -> []
     , requestHandler SMethod_WorkspaceExecuteCommand \req respond -> do
         let p = req ^. L.params
         case (p ^. L.command, p ^. L.arguments) of
@@ -361,6 +362,23 @@ handlers srv =
         abort srv
         respond (Right J.Null)
     ]
+
+-- | The quick fixes of the diagnostics that overlap the range.
+fixActions :: Uri -> Snapshot -> Range -> [CodeAction]
+fixActions uri s (Range from to) =
+  [ CodeAction (fixTitle f) (Just CodeActionKind_QuickFix) (Just [diagnostic s d]) (Just (length (diagFixes d) == 1)) Nothing (Just (edit f)) Nothing Nothing
+  | d <- snapDiagnostics s
+  , Just (a, b) <- [diagRange d]
+  , a <= positionToOffset ti to && positionToOffset ti from <= b
+  , f <- diagFixes d
+  ]
+  where
+    ti = snapText s
+    edit f =
+      WorkspaceEdit
+        Nothing
+        (Just [InL (TextDocumentEdit (OptionalVersionedTextDocumentIdentifier uri (InL (snapVersion s))) [InL (TextEdit (rangeOfOffsets ti a b) new) | (a, b, new) <- fixEdits f])])
+        Nothing
 
 codeAction :: Uri -> Position -> CommandSpec -> CodeAction
 codeAction uri pos c =

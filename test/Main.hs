@@ -371,6 +371,35 @@ tests root =
         actions <- getCodeActions doc (Range p p)
         let titles = [a ^. L.title | InR a <- actions]
         liftIO $ forM_ ["Give", "Refine", "Case split", "Auto"] \t -> assertBool (T.unpack t <> " in " <> show titles) (t `elem` titles)
+    , testCase "a quick fix adds the clauses that coverage checking finds missing" $ session root do
+        liftIO (TIO.writeFile (root </> "Partial.agda") "module Partial where\n\nopen import Nat\n\npred : ℕ → ℕ\npred (suc n) = n -- the successor case\n\nafter : ℕ\nafter = zero\n")
+        (doc, diags) <- openChecked "Partial.agda"
+        p <- case diags of
+          d : _ -> pure (d ^. L.range . L.start)
+          [] -> liftIO (assertFailure "expected a coverage warning")
+        actions <- getCodeActions doc (Range p p)
+        fix <- case [a | InR a <- actions, a ^. L.kind == Just CodeActionKind_QuickFix] of
+          [a] -> pure a
+          other -> liftIO (assertFailure ("one quick fix, got " <> show (map (^. L.title) other)))
+        liftIO $ assertEqual "title" "Add the missing clause" (fix ^. L.title)
+        executeCodeAction fix
+        text <- documentContents doc
+        liftIO $ assertBool (T.unpack text) ("pred (suc n) = n -- the successor case\npred zero = ?\n\nafter" `T.isInfixOf` text)
+        after <- recheck
+        liftIO $ assertBool (show after) (all ((/= Just (InR "CoverageIssue")) . (^. L.code)) after)
+    , testCase "missing clauses in a parameterised module are printed without its parameters, at the clauses' indentation" $ session root do
+        liftIO (TIO.writeFile (root </> "PartialIn.agda") "module PartialIn where\n\nopen import Nat\n\nmodule _ (A : Set) where\n  _⊝_ : ℕ → ℕ → ℕ\n  zero ⊝ n = zero\n")
+        (doc, diags) <- openChecked "PartialIn.agda"
+        p <- case diags of
+          d : _ -> pure (d ^. L.range . L.start)
+          [] -> liftIO (assertFailure "expected a coverage warning")
+        actions <- getCodeActions doc (Range p p)
+        mapM_ executeCodeAction [a | InR a <- actions, a ^. L.kind == Just CodeActionKind_QuickFix]
+        text <- documentContents doc
+        let added = drop 1 (dropWhile (/= "  zero ⊝ n = zero") (T.lines text))
+        liftIO $ assertBool (T.unpack text) (case added of
+          [l] -> "  suc " `T.isPrefixOf` l && " ⊝ " `T.isInfixOf` l && " = ?" `T.isSuffixOf` l
+          _ -> False)
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

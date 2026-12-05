@@ -1,0 +1,5 @@
+dist-newstyle/
+_build/
+*.vsix
+node_modules/
+editor/vscode/out/

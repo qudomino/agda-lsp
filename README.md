@@ -77,10 +77,11 @@ scripts/install.sh --agda bb9e13d     # installs ~/.local/bin/agda-lsp-bb9e13d
 scripts/test.sh --agda 2.8.0          # runs the tests against it
 ```
 
-A release is built from Hackage; a release's server is also installed
+A release is built from Hackage; a release's server is also linked
 under the short commit of its git tag (`agda-lsp-3d04bac` for 2.8.0), so
 that an `agda` built from the tagged source, which reports that commit,
-finds it. A commit is checked out under `~/.cache/agda-lsp/agda-COMMIT`
+finds it, and `agda-lsp` is a link to the server of the release the
+default build uses. **Agda: Choose Agda version** lists each server once. A commit is checked out under `~/.cache/agda-lsp/agda-COMMIT`
 and built there. With Agda 2.8, printed terms carry no definition sites,
 so names in the panel and in hovers are not coloured by kind or linked. Differences in Agda's API between versions are in
 `AgdaLsp.Agda.Compat`, with one implementation per version in `compat/`,

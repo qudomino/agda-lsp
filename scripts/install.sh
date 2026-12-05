@@ -23,14 +23,14 @@ cabal build --project-file="$project" --builddir="$builddir" exe:agda-lsp
 binary=$(cabal list-bin --project-file="$project" --builddir="$builddir" exe:agda-lsp)
 mkdir -p "$HOME/.local/bin"
 install -m 755 "$binary" "$HOME/.local/bin/agda-lsp-$name"
-if [ "$name" = "$release" ]; then install -m 755 "$binary" "$HOME/.local/bin/agda-lsp"; fi
+if [ "$name" = "$release" ]; then ln -sf "agda-lsp-$name" "$HOME/.local/bin/agda-lsp"; fi
 echo "installed $HOME/.local/bin/agda-lsp-$name"
 case "$name" in
   [0-9]*.[0-9]*)
     tag=$(git ls-remote https://github.com/agda/agda "refs/tags/v$name^{}" "refs/tags/v$name" 2>/dev/null | sort -k2 -r | head -n 1 | cut -c1-7)
     if [ -n "$tag" ]; then
-      install -m 755 "$binary" "$HOME/.local/bin/agda-lsp-$tag"
-      echo "installed $HOME/.local/bin/agda-lsp-$tag, for an Agda $name built from its git tag"
+      ln -sf "agda-lsp-$name" "$HOME/.local/bin/agda-lsp-$tag"
+      echo "linked $HOME/.local/bin/agda-lsp-$tag to agda-lsp-$name, for an Agda $name built from its git tag"
     fi ;;
 esac
 

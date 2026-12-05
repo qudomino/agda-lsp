@@ -31,7 +31,7 @@ post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "
 await new Promise((r) => setTimeout(r, 200));
 assert.equal(body.querySelector(".tooltip"), null, "new content clears the tooltip");
 names[0].dispatchEvent(new window.MouseEvent("click"));
-assert.deepEqual(sent.find((m) => m.kind === "open"), { kind: "open", file: "/x/Nat.agda", offset: 24 }, "clicking opens the definition");
+assert.deepEqual(sent.find((m) => m.kind === "open"), { kind: "open", file: "/x/Nat.agda", module: "Nat", offset: 24 }, "clicking opens the definition");
 post({ kind: "display", uri: "file:///x/Demo.agda", display: { kind: "Failure", message: "about Demo" } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(body.textContent.includes("about Demo"), "output of the document is shown");

@@ -24,7 +24,7 @@ type Message =
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
   | { kind: "command"; name: string }
-  | { kind: "open"; file: string; offset: number }
+  | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number };
 
 export function isAgda(document: vscode.TextDocument | undefined): boolean {
@@ -98,7 +98,7 @@ export class GoalView implements vscode.WebviewViewProvider {
           void vscode.commands.executeCommand(`agda-lsp.${m.name}`);
           break;
         case "open":
-          void openAt(m.file, m.offset);
+          void this.open(m.file, m.module, m.offset);
           break;
         case "describe":
           void this.describe(m.id, m.module, m.offset);
@@ -155,6 +155,19 @@ export class GoalView implements vscode.WebviewViewProvider {
     }
   }
 
+  private async open(file: string, module: string, offset: number): Promise<void> {
+    const c = this.client();
+    if (!c || !this.shown) return;
+    const location = await c
+      .sendRequest<{ uri: string; range: Range } | null>("agda/location", { uri: c.code2ProtocolConverter.asUri(this.shown.uri), file, module, offset })
+      .catch(() => null);
+    if (!location) return;
+    const uri = c.protocol2CodeConverter.asUri(location.uri);
+    const range = c.protocol2CodeConverter.asRange(location.range);
+    const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
+    await vscode.window.showTextDocument(uri, { selection: new vscode.Range(range.start, range.start), viewColumn: editor?.viewColumn });
+  }
+
   private async reveal(id: number): Promise<void> {
     const c = this.client();
     const goal = this.shown?.goals.goals.find((g) => g.id === id);
@@ -165,19 +178,6 @@ export class GoalView implements vscode.WebviewViewProvider {
   }
 }
 
-async function openAt(file: string, offset: number): Promise<void> {
-  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-  const text = document.getText();
-  let index = 0;
-  let codePoints = 1;
-  while (index < text.length && codePoints < offset) {
-    index += text.startsWith("\r\n", index) ? 2 : text.codePointAt(index)! > 0xffff ? 2 : 1;
-    codePoints++;
-  }
-  const position = document.positionAt(index);
-  const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === document.uri.toString());
-  await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position), viewColumn: editor?.viewColumn });
-}
 
 function page(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   const script = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "out", "webview", "panel.js"));

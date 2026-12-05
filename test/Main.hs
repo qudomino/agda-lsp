@@ -198,6 +198,21 @@ tests root =
             assertBool (show uri) ("Nat.agda" `T.isSuffixOf` getUri uri)
             assertEqual "position" (positionOf "ℕ : Set" natText) (range ^. L.start)
           other -> liftIO (assertFailure (show other))
+    , testCase "a definition in a module with unsaved edits is found in its current text" $ session root do
+        (nat, _) <- openChecked "Nat.agda"
+        changeDoc nat [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "-- unsaved\n-- lines\n"))]
+        _ <- recheck
+        natText <- documentContents nat
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        defs <- getDefinitions doc (positionOf "ℕ → ℕ" text)
+        located <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) (J.object ["uri" .= (doc ^. L.uri), "file" .= (root </> "Nat.agda"), "module" .= ("Nat" :: T.Text), "offset" .= (24 :: Int)])
+        let expected = positionOf "ℕ : Set" natText
+        liftIO do
+          case defs of
+            InL (Definition (InR [Location _ range])) -> assertEqual "definition" expected (range ^. L.start)
+            other -> assertFailure (show other)
+          assertEqual "agda/location" (Just (J.toJSON expected)) (either (const Nothing) (^? key "range" . key "start") (located ^. L.result))
     , testCase "references find the uses of a name in open documents" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         _ <- openChecked "Goals.agda"

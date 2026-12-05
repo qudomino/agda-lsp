@@ -90,7 +90,7 @@ type Outgoing =
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
   | { kind: "command"; name: string }
-  | { kind: "open"; file: string; offset: number }
+  | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number };
 
 declare function acquireVsCodeApi(): { postMessage(message: Outgoing): void };
@@ -206,7 +206,7 @@ function Segments({ segments, styles, dispatch }: { segments: Segment[]; styles:
             key={i}
             class="name"
             style={styleOf(styles, segment)}
-            onClick={() => vscode.postMessage({ kind: "open", file: definition.file, offset: definition.offset })}
+            onClick={() => vscode.postMessage({ kind: "open", file: definition.file, module: definition.module, offset: definition.offset })}
             onMouseEnter={(e) => {
               const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
               const id = ++nextTooltip;

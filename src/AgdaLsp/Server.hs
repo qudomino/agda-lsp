@@ -39,7 +39,7 @@ import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as M
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
@@ -159,9 +159,7 @@ handlers srv =
         let p = req ^. L.params
         fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
           locs <- case found >>= \s -> (s,) <$> (tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef) of
-            Just (s, site) ->
-              let file = maybe (dsFile site) Just (M.lookup site (snapNames s) >>= niFile)
-               in maybe [] pure <$> siteLocation srv site {dsFile = file}
+            Just (s, site) -> maybe [] pure <$> definitionLocation srv s site
             Nothing -> pure []
           respond (Right (InL (Definition (InR locs))))
     , requestHandler SMethod_TextDocumentReferences \req respond -> do
@@ -328,6 +326,16 @@ handlers srv =
                         probed <- probeType srv uri s t
                         respond (Right (richHover s probed off))
                 _ -> respond (Right (richHover s Nothing off))
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) \req respond ->
+        case J.parseEither (J.withObject "agda/location" \o -> (,,,) <$> o J..: "uri" <*> o J..: "file" <*> o J..: "module" <*> o J..: "offset") (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right (uri, file, m, off) -> fromSnapshot srv uri \found -> do
+            let site = DefSite m (Just file) off
+                known = listToMaybe [d | s <- maybeToList found, d@(DefSite dm _ dp) <- M.keys (snapNames s), dm == m, dp == off]
+            location <- case found of
+              Just s -> definitionLocation srv s (fromMaybe site known)
+              Nothing -> siteLocation srv Nothing False site
+            respond (Right (maybe J.Null J.toJSON location))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
         abort srv
         respond (Right J.Null)
@@ -752,20 +760,48 @@ nameKindLabel = \case
   Asp.Argument -> "named argument"
   Asp.Macro -> "macro"
 
-siteLocation :: Server -> DefSite -> Lsp (Maybe Location)
-siteLocation srv site = case dsFile site of
+-- | Where a name that a snapshot refers to is defined, in the current text
+--   of its file.
+definitionLocation :: Server -> Snapshot -> DefSite -> Lsp (Maybe Location)
+definitionLocation srv s site = do
+  let info = M.lookup site (snapNames s)
+      file = maybe (dsFile site) Just (info >>= niFile)
+  siteLocation srv (niQualified <$> info) (file == Just (snapFile s)) site {dsFile = file}
+
+-- | The location of a binding site. Sites in the requesting document are
+--   already in its current text. Sites in other files come from interfaces,
+--   which Agda builds from the files on disk: when such a file is open, the
+--   name is looked up in its own snapshot, or else the offset is moved from
+--   the text on disk to the editor's text.
+siteLocation :: Server -> Maybe T.Text -> Bool -> DefSite -> Lsp (Maybe Location)
+siteLocation srv qualified own site = case dsFile site of
   Nothing -> pure Nothing
   Just file -> do
     let uri = filePathToUri file
-    snaps <- liftIO (readTVarIO (srvSnapshots srv))
-    vf <- getVirtualFile (toNormalizedUri uri)
-    ti <- case (vf, M.lookup (toNormalizedUri uri) snaps) of
-      (Just f, _) -> pure (Just (indexText (virtualFileText f)))
-      (_, Just s) -> pure (Just (snapText s))
-      _ -> liftIO do
-        exists <- doesFileExist file
-        if exists then either (const Nothing) (Just . indexText) . TE.decodeUtf8' <$> BS.readFile file else pure Nothing
-    pure (fmap (\t -> let p = offsetToPosition t (dsPos site) in Location uri (Range p p)) ti)
+        nuri = toNormalizedUri uri
+        at ti off = let p = offsetToPosition ti off in Location uri (Range p p)
+    vf <- getVirtualFile nuri
+    stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+    disk <- liftIO do
+      exists <- doesFileExist file
+      if exists then either (const Nothing) (Just . indexText) . TE.decodeUtf8' <$> BS.readFile file else pure Nothing
+    case vf of
+      Nothing -> pure (flip at (dsPos site) <$> disk)
+      Just f -> do
+        let current = indexText (virtualFileText f)
+        named <- case (qualified, stored) of
+          (Just q, Just t) | not own -> do
+            moved <- liftIO (movedTo srv nuri (virtualFileVersion f) (virtualFileText f) t)
+            pure (listToMaybe [dsPos d | (d, n) <- M.toList (snapNames moved), niQualified n == q, dsModule d == dsModule site])
+          _ -> pure Nothing
+        pure . Just . at current $ case (own, named, disk) of
+          (True, _, _) -> dsPos site
+          (_, Just off, _) -> off
+          (_, _, Just d)
+            | indexedText d /= indexedText current
+            , Just off <- moveStart (fst (remapping (indexedText d) (indexedText current))) (dsPos site) ->
+                off
+          _ -> dsPos site
 
 foldingRanges :: Snapshot -> [FoldingRange]
 foldingRanges s =

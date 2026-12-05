@@ -6,6 +6,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { Decorations } from "./decorations";
 import { agdaLanguages, GoalView, Goals, isAgda } from "./panel";
+import { shortenGoalType } from "./inlayHints";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
@@ -184,6 +185,11 @@ const clientOptions: LanguageClientOptions = {
     ...agdaLanguages.map((language) => ({ scheme: "file", language })),
   ],
   middleware: {
+    provideInlayHints: async (document, range, token, next) => {
+      const hints = await next(document, range, token);
+      const length = vscode.workspace.getConfiguration("agda-lsp", document).get<number>("inlayHints.goalTypeLength", 60);
+      return hints?.map((hint) => shortenGoalType(hint, length));
+    },
     provideHover: async (document, position, token, next) => {
       const rich = await richHover(document, position, token);
       return rich ?? next(document, position, token);

@@ -280,6 +280,12 @@
           "type": "string",
           "default": "",
           "markdownDescription": "The agda-lsp repository, for building a server for an Agda version that has none (`scripts/install.sh --agda ID`)."
+        },
+        "agda-lsp.inlayHints.goalTypeLength": {
+          "type": "number",
+          "default": 60,
+          "minimum": 0,
+          "markdownDescription": "The longest goal type shown after a hole, in characters. Longer types are cut short; hovering the hint shows the whole type. `0` shows only the goal number."
         }
       }
     },
@@ -958,7 +964,7 @@
     "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --tsconfig=tsconfig.webview.json --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --skip-license",
-    "test": "npm run compile && node test/panel.test.mjs && node test/versions.test.mjs && node test/decorations.test.mjs && node test/hover.test.mjs && node test/lifecycle.test.mjs && node test/theme.test.mjs && node test/grammar.test.mjs",
+    "test": "npm run compile && node test/panel.test.mjs && node test/versions.test.mjs && node test/decorations.test.mjs && node test/hover.test.mjs && node test/lifecycle.test.mjs && node test/theme.test.mjs && node test/grammar.test.mjs && node test/inlayHints.test.mjs",
     "test:e2e": "npm run compile && node test/e2e/run.mjs"
   },
   "devDependencies": {

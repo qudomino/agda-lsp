@@ -15,8 +15,8 @@ panel. See `docs/DESIGN.md` for how it works.
 - Semantic highlighting from Agda's own highlighting, with modifiers for
   postulates, primitives, coinductive constructors and generalizable
   variables; Agda's problem categories (unsolved metas, termination,
-  coverage, dead code, …) and the holes as backgrounds; goal numbers after
-  the holes.
+  coverage, dead code, …) and the holes as backgrounds; the number and type
+  of each goal after its hole.
 - Hover: the type and kind of names, the type of bound variables (pattern,
   lambda, let and module parameters), the goal and context of a hole, and
   for any other token its kind (keyword, pragma, symbol, …).
@@ -188,6 +188,8 @@ normalisation is asked for. A key binding can pass another one to a command:
 - `agda-lsp.rewrite`, `agda-lsp.computeMode`, `agda-lsp.backend`: defaults
   for the commands.
 - `agda-lsp.decorations.hidden`: kinds of decorations not to show.
+- `agda-lsp.inlayHints.goalTypeLength`: the longest goal type shown after a
+  hole; `0` shows only the goal number.
 - `agda-lsp.keybindings`: the Emacs mode's key chords.
 - `agda-lsp.panel.followEditor`: show the goals panel when you move to an Agda
   editor from another editor, even if the secondary side bar shows something

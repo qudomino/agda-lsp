@@ -23,6 +23,7 @@ const rewrites = ["AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalise
 type Rewrite = (typeof rewrites)[number];
 
 interface Args {
+  prefix?: number;
   rewrite?: Rewrite;
   computeMode?: string;
   expr?: string;
@@ -414,10 +415,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   register("load", () => run("load"));
   register("metas", (a?: Args) => run("metas", a));
   register("constraints", (a?: Args) => run("constraints", a));
-  register("solve", async (a?: Args) => {
+  register("solve", async (a: Args = {}) => {
     const editor = agdaEditor();
-    if (editor && (await holeText(editor)) !== undefined) await run("solveOne", a);
-    else await run("solveAll", a);
+    const inGoal = editor !== undefined && (await holeText(editor)) !== undefined;
+    const prefixed = a.prefix ? (inGoal ? ["Instantiated", "Normalised", "HeadNormal"] : ["Simplified", "Normalised", "HeadNormal"])[Math.min(a.prefix, 3) - 1] : undefined;
+    await run(inGoal ? "solveOne" : "solveAll", { ...a, rewrite: (prefixed as Rewrite | undefined) ?? a.rewrite });
   });
   register("auto", async (a?: Args) => {
     const editor = agdaEditor();

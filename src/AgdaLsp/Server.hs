@@ -241,10 +241,8 @@ handlers srv =
           respond . Right . InL $ case found of
             Nothing -> []
             Just s ->
-              [ InlayHint (offsetToPosition (snapText s) (goalTo g)) (InR (number : typed)) Nothing Nothing Nothing (Just True) Nothing Nothing
+              [ InlayHint (offsetToPosition (snapText s) (goalTo g)) (InL ("?" <> T.pack (show (goalId g)))) Nothing Nothing Nothing (Just True) Nothing Nothing
               | g <- snapGoals s
-              , let number = InlayHintLabelPart ("?" <> T.pack (show (goalId g))) Nothing Nothing Nothing
-                    typed = [InlayHintLabelPart (" : " <> T.unwords (T.words (goalType g))) (Just (InL (goalType g))) Nothing Nothing | not (T.null (goalType g))]
               ]
     , requestHandler SMethod_TextDocumentFoldingRange \req respond ->
         fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->

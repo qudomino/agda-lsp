@@ -9,6 +9,7 @@ const { findVersionFile, idOf, resolve } = createRequire(import.meta.url)("../ou
 assert.equal(idOf("2.9.0-a0fa0bc"), "a0fa0bc");
 assert.equal(idOf("2.9.0"), "2.9.0");
 assert.equal(idOf("2.8.0-3d04bac2"), "3d04bac");
+assert.equal(idOf("2.9.0-bb9e13d-dirty"), "bb9e13d");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agda-lsp-versions-"));
 process.env.HOME = path.join(dir, "home");

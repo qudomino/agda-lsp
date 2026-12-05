@@ -52,12 +52,12 @@ export function findVersionFile(dir: string): { file: string; id: string } | und
 
 function output(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile(command, args, { timeout: 15000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.toString()))),
+    execFile(command, args, { timeout: 60000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.toString()))),
   );
 }
 
 export function idOf(version: string): string {
-  const commit = /-([0-9a-f]{7,})$/.exec(version);
+  const commit = /-([0-9a-f]{7,})(-dirty)?$/.exec(version);
   return commit ? commit[1].slice(0, 7) : version;
 }
 
@@ -120,7 +120,7 @@ export async function resolve(settings: Settings): Promise<Resolution> {
   if (settings.agda) {
     const agda = await describeAgda(settings.agda);
     const id = settings.agdaVersion || agda.id;
-    const label = settings.agdaVersion ? `${agda.label.replace(/-[0-9a-f]{7,}$/, "")}-${settings.agdaVersion}` : agda.label;
+    const label = settings.agdaVersion ? `${agda.label.replace(/-[0-9a-f]{7,}(-dirty)?$/, "")}-${settings.agdaVersion}` : agda.label;
     const command = serverFor(settings.serverPath, id);
     if (!command) return { kind: "missing", id, label };
     if (agda.dataDir && !env.Agda_datadir) env.Agda_datadir = agda.dataDir;

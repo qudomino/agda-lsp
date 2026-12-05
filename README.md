@@ -7,20 +7,31 @@ panel. See `docs/DESIGN.md` for how it works.
 ## Features
 
 - Checking while you type (debounced, cancelled by newer edits), of the
-  editor's text rather than the saved file.
-- Diagnostics: errors, warnings and unsolved metas.
-- Semantic highlighting from Agda's own highlighting.
-- Hover: the type and kind of names, and the goal of a hole.
-- Go to definition, references in open documents, document symbols,
-  completion of keywords and names in scope.
+  editor's text rather than the saved file. Typing inside a hole does not
+  check again, and when the file has an error elsewhere the goals of the
+  last successful check stay usable.
+- Diagnostics: errors, warnings and unsolved metas, with Agda's name for
+  each as its code.
+- Semantic highlighting from Agda's own highlighting, with modifiers for
+  postulates, primitives, coinductive constructors and generalizable
+  variables; Agda's problem categories (unsolved metas, termination,
+  coverage, dead code, …) and the holes as backgrounds; goal numbers after
+  the holes.
+- Hover: the type and kind of names, the type of bound variables (pattern,
+  lambda, let and module parameters), and the goal and context of a hole.
+- Go to definition, references and highlights of a name, document and
+  workspace symbols, folding, rename of local names, completion of keywords,
+  names in scope, qualified names and local variables.
 - Every command of Agda's Emacs mode, run by Agda's own implementation: give,
   refine, introduce, elaborate and give, case split, auto, solve, helper
   function, goal type and context (with inferred or checked type), infer,
   compute, module contents, search about, why in scope, constraints, goals,
-  compile, implicit and irrelevant argument display, abort.
+  compile, implicit and irrelevant argument display, abort. `?` becomes
+  `{! !}` after a check, as in the Emacs mode.
 - A goals panel in VS Code: the goal under the cursor with its context, all
-  goals, unsolved metas, errors and warnings, and the output of the last
-  command.
+  goals, errors and warnings, and the output of the last command, rendered
+  as Agda prints them, in the theme's colours, with names that link to
+  their definition and show their type on hover.
 
 ## Building
 
@@ -33,6 +44,17 @@ cabal test
 ```
 
 The first build compiles Agda 2.9.0 as a library, which takes a while.
+
+`scripts/install.sh` builds the server, installs it as `~/.local/bin/agda-lsp`
+and installs the VS Code extension; the extension restarts the server when
+the binary changes.
+
+`agda-lsp --agda ARGS` runs Agda itself, the same build the server links, so
+that both use the same interface files:
+
+```sh
+printf '#!/bin/sh\nexec agda-lsp --agda "$@"\n' > ~/.local/bin/agda && chmod +x ~/.local/bin/agda
+```
 
 ## VS Code
 
@@ -90,9 +112,20 @@ chosen in the panel. A key binding can pass another one to a command:
 { "key": "ctrl+u ctrl+c ctrl+,", "command": "agda-lsp.goalTypeContext", "args": { "rewrite": "Normalised" } }
 ```
 
+## Settings
+
+- `agda-lsp.agdaArgs`: Agda's command-line options.
+- `agda-lsp.rewrite`, `agda-lsp.computeMode`, `agda-lsp.backend`: defaults
+  for the commands.
+- `agda-lsp.decorations.hidden`: kinds of decorations not to show.
+- `agda-lsp.keybindings`: the Emacs mode's key chords.
+
 ## Limitations
 
 - An open document is checked with its unsaved text, but the modules it
   imports are read from disk: save a module for the modules importing it to
   see its changes.
-- References cover the documents that are open.
+- References and rename cover the documents that are open; rename refuses
+  names that other modules could use.
+- The first hover on a variable bound by a lambda or let checks the file
+  once more.

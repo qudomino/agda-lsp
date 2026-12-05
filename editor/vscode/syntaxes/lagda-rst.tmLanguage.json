@@ -1,0 +1,19 @@
+{
+  "scopeName": "text.agda.rst",
+  "name": "Literate Agda (reStructuredText)",
+  "patterns": [
+    {
+      "begin": "::\\s*$",
+      "end": "^(?=\\S)",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    },
+    {
+      "include": "source.rst"
+    }
+  ]
+}

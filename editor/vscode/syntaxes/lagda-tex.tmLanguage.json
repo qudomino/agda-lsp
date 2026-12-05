@@ -1,0 +1,19 @@
+{
+  "scopeName": "text.agda.latex",
+  "name": "Literate Agda (LaTeX)",
+  "patterns": [
+    {
+      "begin": "\\\\begin\\{code\\}.*$",
+      "end": "^\\s*\\\\end\\{code\\}",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    },
+    {
+      "include": "text.tex.latex"
+    }
+  ]
+}

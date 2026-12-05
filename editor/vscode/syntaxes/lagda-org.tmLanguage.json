@@ -1,0 +1,19 @@
+{
+  "scopeName": "text.agda.org",
+  "name": "Literate Agda (Org)",
+  "patterns": [
+    {
+      "begin": "(?i)^\\s*#\\+begin_src\\s+agda2(\\s.*)?$",
+      "end": "(?i)^\\s*#\\+end_src",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    },
+    {
+      "include": "source.org"
+    }
+  ]
+}

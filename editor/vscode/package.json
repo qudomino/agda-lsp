@@ -23,13 +23,7 @@
           "agda"
         ],
         "extensions": [
-          ".agda",
-          ".lagda",
-          ".lagda.tex",
-          ".lagda.rst",
-          ".lagda.org",
-          ".lagda.typ",
-          ".lagda.tree"
+          ".agda"
         ],
         "configuration": "./language-configuration.json"
       },
@@ -40,6 +34,57 @@
         ],
         "extensions": [
           ".lagda.md"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "lagda-tex",
+        "aliases": [
+          "Literate Agda (LaTeX)"
+        ],
+        "extensions": [
+          ".lagda",
+          ".lagda.tex"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "lagda-rst",
+        "aliases": [
+          "Literate Agda (reStructuredText)"
+        ],
+        "extensions": [
+          ".lagda.rst"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "lagda-org",
+        "aliases": [
+          "Literate Agda (Org)"
+        ],
+        "extensions": [
+          ".lagda.org"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "lagda-typ",
+        "aliases": [
+          "Literate Agda (Typst)"
+        ],
+        "extensions": [
+          ".lagda.typ"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "lagda-tree",
+        "aliases": [
+          "Literate Agda (Forester)"
+        ],
+        "extensions": [
+          ".lagda.tree"
         ],
         "configuration": "./language-configuration.json"
       }
@@ -57,6 +102,46 @@
         "embeddedLanguages": {
           "source.agda": "agda"
         }
+      },
+      {
+        "language": "lagda-tex",
+        "scopeName": "text.agda.latex",
+        "path": "./syntaxes/lagda-tex.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.agda": "agda"
+        }
+      },
+      {
+        "language": "lagda-rst",
+        "scopeName": "text.agda.rst",
+        "path": "./syntaxes/lagda-rst.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.agda": "agda"
+        }
+      },
+      {
+        "language": "lagda-org",
+        "scopeName": "text.agda.org",
+        "path": "./syntaxes/lagda-org.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.agda": "agda"
+        }
+      },
+      {
+        "language": "lagda-typ",
+        "scopeName": "text.agda.typst",
+        "path": "./syntaxes/lagda-typ.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.agda": "agda"
+        }
+      },
+      {
+        "language": "lagda-tree",
+        "scopeName": "text.agda.forester",
+        "path": "./syntaxes/lagda-tree.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.agda": "agda"
+        }
       }
     ],
     "configurationDefaults": {
@@ -64,6 +149,21 @@
         "editor.semanticHighlighting.enabled": true
       },
       "[lagda-md]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[lagda-tex]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[lagda-rst]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[lagda-org]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[lagda-typ]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[lagda-tree]": {
         "editor.semanticHighlighting.enabled": true
       }
     },
@@ -369,135 +469,135 @@
       "commandPalette": [
         {
           "command": "agda-lsp.load",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.metas",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.constraints",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.solve",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.auto",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.infer",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.compute",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.moduleContents",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.searchAbout",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.whyInScope",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.compile",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.toggleImplicit",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.toggleIrrelevant",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.version",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.give",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.refine",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.intro",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.elaborateGive",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.makeCase",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.helperFunction",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.goalType",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.context",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.goalTypeContext",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.goalTypeContextInfer",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.goalTypeContextCheck",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.nextGoal",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.previousGoal",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.abort",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.setRewrite",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.showImplicit",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.hideImplicit",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.showIrrelevant",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         },
         {
           "command": "agda-lsp.hideIrrelevant",
-          "when": "editorLangId =~ /^(agda|lagda-md)$/"
+          "when": "editorLangId =~ /^(agda|lagda-[a-z]+)$/"
         }
       ]
     },
@@ -505,147 +605,147 @@
       {
         "command": "agda-lsp.load",
         "key": "ctrl+c ctrl+l",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.metas",
         "key": "ctrl+c ctrl+shift+/",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.constraints",
         "key": "ctrl+c ctrl+=",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.solve",
         "key": "ctrl+c ctrl+s",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.auto",
         "key": "ctrl+c ctrl+a",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.infer",
         "key": "ctrl+c ctrl+d",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.compute",
         "key": "ctrl+c ctrl+n",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.moduleContents",
         "key": "ctrl+c ctrl+o",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.searchAbout",
         "key": "ctrl+c ctrl+z",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.whyInScope",
         "key": "ctrl+c ctrl+w",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.compile",
         "key": "ctrl+c ctrl+x ctrl+c",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.toggleImplicit",
         "key": "ctrl+c ctrl+x ctrl+h",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.toggleIrrelevant",
         "key": "ctrl+c ctrl+x ctrl+i",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.give",
         "key": "ctrl+c ctrl+space",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.refine",
         "key": "ctrl+c ctrl+r",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.elaborateGive",
         "key": "ctrl+c ctrl+m",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.makeCase",
         "key": "ctrl+c ctrl+c",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.helperFunction",
         "key": "ctrl+c ctrl+h",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.goalType",
         "key": "ctrl+c ctrl+t",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.context",
         "key": "ctrl+c ctrl+e",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.goalTypeContext",
         "key": "ctrl+c ctrl+,",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.goalTypeContextInfer",
         "key": "ctrl+c ctrl+.",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.goalTypeContextCheck",
         "key": "ctrl+c ctrl+;",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.nextGoal",
         "key": "ctrl+c ctrl+f",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.previousGoal",
         "key": "ctrl+c ctrl+b",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.abort",
         "key": "ctrl+c ctrl+x ctrl+a",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.restart",
         "key": "ctrl+c ctrl+x ctrl+r",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.setRewrite",
         "key": "ctrl+c ctrl+x ctrl+n",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings"
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings"
       },
       {
         "command": "agda-lsp.refine",
         "key": "ctrl+u ctrl+c ctrl+r",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings",
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings",
         "args": {
           "flag": true
         }
@@ -653,7 +753,7 @@
       {
         "command": "agda-lsp.give",
         "key": "ctrl+u ctrl+c ctrl+space",
-        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/ && config.agda-lsp.keybindings",
+        "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/ && config.agda-lsp.keybindings",
         "args": {
           "flag": true
         }
@@ -716,6 +816,126 @@
             "variable.other.generalizable.agda"
           ]
         }
+      },
+      {
+        "language": "lagda-md",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
+      },
+      {
+        "language": "lagda-tex",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
+      },
+      {
+        "language": "lagda-rst",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
+      },
+      {
+        "language": "lagda-org",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
+      },
+      {
+        "language": "lagda-typ",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
+      },
+      {
+        "language": "lagda-tree",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
+          ]
+        }
       }
     ],
     "taskDefinitions": [
@@ -738,7 +958,7 @@
     "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --tsconfig=tsconfig.webview.json --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --skip-license",
-    "test": "npm run compile && node test/panel.test.mjs && node test/versions.test.mjs && node test/decorations.test.mjs && node test/hover.test.mjs && node test/lifecycle.test.mjs && node test/theme.test.mjs",
+    "test": "npm run compile && node test/panel.test.mjs && node test/versions.test.mjs && node test/decorations.test.mjs && node test/hover.test.mjs && node test/lifecycle.test.mjs && node test/theme.test.mjs && node test/grammar.test.mjs",
     "test:e2e": "npm run compile && node test/e2e/run.mjs"
   },
   "devDependencies": {
@@ -749,7 +969,9 @@
     "esbuild": "^0.24.2",
     "happy-dom": "^15.11.7",
     "preact": "^10.25.4",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

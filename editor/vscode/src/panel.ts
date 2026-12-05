@@ -27,8 +27,10 @@ type Message =
   | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number };
 
+export const agdaLanguages = ["agda", "lagda-md", "lagda-tex", "lagda-rst", "lagda-org", "lagda-typ", "lagda-tree"];
+
 export function isAgda(document: vscode.TextDocument | undefined): boolean {
-  return document?.languageId === "agda" || document?.languageId === "lagda-md";
+  return document !== undefined && agdaLanguages.includes(document.languageId);
 }
 
 export class GoalView implements vscode.WebviewViewProvider {

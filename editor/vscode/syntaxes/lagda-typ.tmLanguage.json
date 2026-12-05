@@ -1,0 +1,19 @@
+{
+  "scopeName": "text.agda.typst",
+  "name": "Literate Agda (Typst)",
+  "patterns": [
+    {
+      "begin": "^(\\s*)```(agda)?\\s*$",
+      "end": "^\\1```\\s*$",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    },
+    {
+      "include": "source.typst"
+    }
+  ]
+}

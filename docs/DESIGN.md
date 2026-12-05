@@ -259,7 +259,11 @@ otherwise the command offers to create one with the version in use.
   expression. Goal commands that need an expression ask for one when the hole
   is empty.
 - A minimal TextMate grammar for comments, strings and pragmas; everything else
-  is coloured by semantic tokens.
+  is coloured by semantic tokens. Each literate format (Markdown, LaTeX,
+  reStructuredText, Org, Typst, Forester) is a language of its own, whose
+  grammar embeds the Agda grammar in the code blocks Agda reads
+  (`Agda.Syntax.Parser.Literate`), so prose is not coloured as code before the
+  first check.
 
 ## Tests
 

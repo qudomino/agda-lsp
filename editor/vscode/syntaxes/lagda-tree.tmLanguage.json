@@ -1,0 +1,16 @@
+{
+  "scopeName": "text.agda.forester",
+  "name": "Literate Agda (Forester)",
+  "patterns": [
+    {
+      "begin": "\\\\agda\\{.*$",
+      "end": "^\\s*\\}",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    }
+  ]
+}

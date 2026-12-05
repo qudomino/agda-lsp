@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
 import { Decorations } from "./decorations";
-import { GoalView, Goals, isAgda } from "./panel";
+import { agdaLanguages, GoalView, Goals, isAgda } from "./panel";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { agdaStyles, Style } from "./themeColours";
@@ -181,8 +181,7 @@ async function chooseAgda(): Promise<void> {
 
 const clientOptions: LanguageClientOptions = {
   documentSelector: [
-    { scheme: "file", language: "agda" },
-    { scheme: "file", language: "lagda-md" },
+    ...agdaLanguages.map((language) => ({ scheme: "file", language })),
   ],
   middleware: {
     provideHover: async (document, position, token, next) => {

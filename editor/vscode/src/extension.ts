@@ -551,6 +551,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   const followEditor = async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.viewColumn === undefined) return;
+    if (editor.document.languageId === "agda-lib") {
+      await vscode.commands.executeCommand("setContext", "agda-lsp.active", false);
+      status?.show();
+      return;
+    }
     const active = isAgda(editor.document);
     const entering = active && !wasAgda;
     const leaving = !active && wasAgda;

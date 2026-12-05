@@ -318,7 +318,8 @@ otherwise the command offers to create one with the version in use.
   reStructuredText, Org, Typst, Forester) is a language of its own, whose
   grammar embeds the Agda grammar in the code blocks Agda reads
   (`Agda.Syntax.Parser.Literate`), so prose is not coloured as code before the
-  first check.
+  first check. Library files are the language `agda-lib`, with a grammar of
+  their own for the fields, the values of each and comments.
 
 ## Tests
 

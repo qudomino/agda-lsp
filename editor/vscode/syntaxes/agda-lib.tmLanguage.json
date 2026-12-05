@@ -1,0 +1,142 @@
+{
+  "name": "Agda library",
+  "scopeName": "source.agda-lib",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#field"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "match": "--(?=[^\\S\\n]).*$",
+      "name": "comment.line.double-dash.agda-lib"
+    },
+    "field": {
+      "patterns": [
+        {
+          "include": "#name"
+        },
+        {
+          "include": "#include"
+        },
+        {
+          "include": "#depend"
+        },
+        {
+          "include": "#flags"
+        },
+        {
+          "include": "#other"
+        }
+      ]
+    },
+    "name": {
+      "begin": "^(name)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.field.agda-lib"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.agda-lib"
+        }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "\\S+",
+          "name": "entity.name.type.library.agda-lib"
+        }
+      ]
+    },
+    "include": {
+      "begin": "^(include)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.field.agda-lib"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.agda-lib"
+        }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "(?:\\\\[ \\\\]|[^ \\s])+",
+          "name": "string.unquoted.path.agda-lib"
+        }
+      ]
+    },
+    "depend": {
+      "begin": "^(depend)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.field.agda-lib"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.agda-lib"
+        }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.agda-lib"
+        },
+        {
+          "match": "[^\\s,]+",
+          "name": "entity.name.namespace.library.agda-lib"
+        }
+      ]
+    },
+    "flags": {
+      "begin": "^(flags)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.field.agda-lib"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.agda-lib"
+        }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "-{1,2}[^\\s=]+(?:=\\S*)?",
+          "name": "constant.other.option.agda-lib"
+        }
+      ]
+    },
+    "other": {
+      "begin": "^([^\\s:]+)\\s*(:)",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.field.agda-lib"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.agda-lib"
+        }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        {
+          "include": "#comment"
+        }
+      ]
+    }
+  }
+}

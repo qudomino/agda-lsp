@@ -38,4 +38,23 @@ for (const [scope, text] of Object.entries(samples)) {
   assert.ok(!keywordScopes[0].includes("keyword.other.agda"), `${scope}: prose is not Agda: ${keywordScopes[0]}`);
   assert.ok(keywordScopes[1].includes("keyword.other.agda"), `${scope}: the code block is Agda: ${keywordScopes[1]}`);
 }
+{
+  const grammar = await registry.loadGrammar("source.agda-lib");
+  assert.ok(grammar, "source.agda-lib");
+  const text = "name: mylib -- a comment\ninclude: src\n  more\\ dirs\ndepend: standard-library, cubical\nflags: --safe --without-K\n";
+  const scopes = {};
+  let state = textmate.INITIAL;
+  for (const line of text.split("\n")) {
+    const { tokens, ruleStack } = grammar.tokenizeLine(line, state);
+    state = ruleStack;
+    for (const t of tokens) scopes[line.slice(t.startIndex, t.endIndex)] = t.scopes;
+  }
+  const has = (word, scope) => assert.ok(scopes[word]?.some((s) => s.startsWith(scope)), `${word}: ${scopes[word]}`);
+  has("name", "keyword.other.field");
+  has("mylib", "entity.name.type.library");
+  has("-- a comment", "comment.line");
+  has("more\\ dirs", "string.unquoted.path");
+  has("cubical", "entity.name.namespace.library");
+  has("--safe", "constant.other.option");
+}
 console.log("grammar: passed");

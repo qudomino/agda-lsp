@@ -50,6 +50,7 @@ interface Goals {
   current: number | null;
   loaded: boolean;
   checking: boolean;
+  outdated?: boolean;
   info?: { rendered?: Rendered };
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
@@ -339,8 +340,8 @@ function Panel() {
   return (
     <>
       <header>
-        <span class={`status${view && !view.goals.loaded && !view.goals.checking ? " error" : ""}`}>
-          {view ? view.file + (view.goals.checking ? " · checking…" : view.goals.loaded ? " · checked" : " · has errors") : ""}
+        <span class={`status${view && !view.goals.loaded && !view.goals.checking && !view.goals.outdated ? " error" : ""}`}>
+          {view ? view.file + (view.goals.checking ? " · checking…" : view.goals.outdated ? " · not checked since the last change" : view.goals.loaded ? " · checked" : " · has errors") : ""}
         </span>
         <select title="Normalisation" value={view?.rewrite} onChange={(e) => vscode.postMessage({ kind: "rewrite", value: (e.currentTarget as HTMLSelectElement).value })}>
           <option value="AsIs">As is</option>

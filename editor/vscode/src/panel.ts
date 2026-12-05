@@ -14,6 +14,7 @@ export interface Goals {
   current: number | null;
   loaded: boolean;
   checking: boolean;
+  outdated?: boolean;
   info?: unknown;
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }

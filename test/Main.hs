@@ -300,6 +300,39 @@ tests root =
         liftIO do
           assertBool ("abort took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 2)
           assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
+    , testCase "during a long check, requests are answered from the last check, moved to the new text" $ session root do
+        liftIO . TIO.writeFile (root </> "Moving.agda") . T.unlines $
+          [ "module Moving where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , "open import Agda.Builtin.Equality"
+          , ""
+          , "fib : Nat → Nat"
+          , "fib zero = zero"
+          , "fib (suc zero) = suc zero"
+          , "fib (suc (suc n)) = fib n + fib (suc n)"
+          ]
+        (doc, _) <- openChecked "Moving.agda"
+        changeDoc doc
+          [ TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 9 0) (Position 9 0)) Nothing "\nslow : fib 40 ≡ 102334155\nslow = refl\n"))
+          , TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "\n"))
+          ]
+        liftIO (threadDelay 1000000)
+        t0 <- liftIO getCurrentTime
+        defs <- getDefinitions doc (Position 9 21)
+        keyword <- getHover doc (Position 1 0)
+        goals <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) (J.object ["textDocument" .= doc])
+        t1 <- liftIO getCurrentTime
+        _ <- sendRequest (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        let field f = either (const Nothing) (^? key f . _Bool) (goals ^. L.result)
+        liftIO do
+          assertBool ("answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 3)
+          case defs of
+            InL (Definition (InR [Location _ range])) -> assertEqual "definition of fib" (Position 6 0) (range ^. L.start)
+            other -> assertFailure (show other)
+          assertEqual "the keyword moved with the inserted line" (Just (Range (Position 1 0) (Position 1 6))) (keyword >>= (^. L.range))
+          assertEqual "checking" (Just True) (field "checking")
+          assertEqual "outdated" (Just True) (field "outdated")
     , testCase "after an edit, positions are answered for the new text" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "\n\n"))]

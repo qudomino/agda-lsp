@@ -39,6 +39,7 @@ import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
 import Data.Set qualified as Set
@@ -71,14 +72,20 @@ data Server = Server
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
   , srvWatching :: TVar Bool
+  , srvDeadlines :: TVar (M.Map NormalizedUri UTCTime)
+  , srvEdits :: TVar (M.Map NormalizedUri Edits)
   }
+
+-- | A document's latest text and version, and the moves of the changes
+--   that led to it, newest first, each from one version to the next.
+data Edits = Edits {edText :: T.Text, edVersion :: Int32, edMoves :: [(Int32, Int32, Move)]}
 
 type Lsp = LspM Config
 
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -109,8 +116,22 @@ handlers srv =
     [ notificationHandler SMethod_Initialized \_ -> watchFiles srv
     , notificationHandler SMethod_WorkspaceDidChangeConfiguration \_ -> pure ()
     , notificationHandler SMethod_SetTrace \_ -> pure ()
-    , notificationHandler SMethod_TextDocumentDidOpen \msg -> schedule srv True (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
-    , notificationHandler SMethod_TextDocumentDidChange \msg -> changed srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidOpen \msg -> do
+        let item = msg ^. L.params . L.textDocument
+            nuri = toNormalizedUri (item ^. L.uri)
+        liftIO (atomically (modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))))
+        schedule srv True nuri
+    , notificationHandler SMethod_TextDocumentDidChange \msg -> do
+        let p = msg ^. L.params
+            nuri = toNormalizedUri (p ^. L.textDocument . L.uri)
+            change = \case
+              TextDocumentContentChangeEvent (InL c) -> Left (c ^. L.range . L.start, c ^. L.range . L.end, c ^. L.text)
+              TextDocumentContentChangeEvent (InR c) -> Right (c ^. L.text)
+        liftIO . atomically . modifyTVar' (srvEdits srv) . flip M.adjust nuri $ \e ->
+          let (text, move) = applyChanges (edText e) (map change (p ^. L.contentChanges))
+              version = p ^. L.textDocument . L.version
+           in Edits text version (take 1000 ((edVersion e, version, move) : edMoves e))
+        changed srv nuri
     , notificationHandler SMethod_TextDocumentDidSave \msg -> do
         watching <- liftIO (readTVarIO (srvWatching srv))
         unless watching (mapM_ (changedOnDisk srv . pure) (uriToFilePath (msg ^. L.params . L.textDocument . L.uri)))
@@ -254,6 +275,9 @@ handlers srv =
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
           Right (uri, pos, rw) -> fromSnapshot srv uri \found -> do
             checking <- liftIO (M.member (toNormalizedUri uri) <$> readTVarIO (srvChecks srv))
+            version <- fmap virtualFileVersion <$> getVirtualFile (toNormalizedUri uri)
+            stored <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
+            let state = (checking, maybe True (\s -> maybe False (snapVersion s <) version) stored)
             case (found, rw, uriToFilePath uri) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
                 outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
@@ -265,10 +289,10 @@ handlers srv =
                       _ -> Nothing
                     types = M.fromList (maybe [] goalTypesOf info)
                     retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types} | g <- snapGoals s]}
-                respond (Right (goalsResult (Just retyped) info pos checking))
+                respond (Right (goalsResult (Just retyped) info pos state))
               _ -> do
                 info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
-                respond (Right (goalsResult found info pos checking))
+                respond (Right (goalsResult found info pos state))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) \req respond ->
         case J.parseEither goalParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -323,6 +347,8 @@ schedule srv now nuri = do
   env <- getLspEnv
   delay <- if now then pure 0 else cfgDebounce <$> getConfig
   liftIO do
+    deadline <- addUTCTime (fromIntegral delay / 1000 + 1) <$> getCurrentTime
+    atomically (modifyTVar' (srvDeadlines srv) (M.insert nuri deadline))
     start <- newEmptyMVar
     a <- async do
       takeMVar start
@@ -340,9 +366,11 @@ schedule srv now nuri = do
 changed :: Server -> NormalizedUri -> Lsp ()
 changed srv nuri = do
   vf <- getVirtualFile nuri
-  forM_ vf \f -> liftIO . atomically . modifyTVar' (srvGood srv) . flip M.adjust nuri $ \g ->
-    let (move, _) = remapping (indexedText (snapText g)) (virtualFileText f)
-     in remapSnapshot move (virtualFileVersion f) (virtualFileText f) g
+  forM_ vf \f -> liftIO do
+    good <- M.lookup nuri <$> readTVarIO (srvGood srv)
+    forM_ good \g -> do
+      g' <- movedTo srv nuri (virtualFileVersion f) (virtualFileText f) g
+      atomically (modifyTVar' (srvGood srv) (M.adjust (\old -> if snapVersion old == snapVersion g then g' else old) nuri))
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
   pending <- liftIO (M.member nuri <$> readTVarIO (srvChecks srv))
   case (vf, M.lookup nuri snaps) of
@@ -389,6 +417,8 @@ closed srv uri = do
       modifyTVar' (srvSnapshots srv) (M.delete nuri)
       modifyTVar' (srvGoalInfo srv) (M.delete nuri)
       modifyTVar' (srvGood srv) (M.delete nuri)
+      modifyTVar' (srvEdits srv) (M.delete nuri)
+      modifyTVar' (srvDeadlines srv) (M.delete nuri)
       modifyTVar' (srvProbes srv) (M.filterWithKey \(u, _, _) _ -> u /= nuri)
     mapM_ (forget (srvSession srv)) (uriToFilePath uri)
   publish uri Nothing []
@@ -415,11 +445,11 @@ check srv nuri = do
     case result of
       Left e -> publish uri (Just version) [internalError e]
       Right (checked, info) -> do
-        let snap = case good of
-              Just g | not (snapLoaded checked) ->
-                let (move, _) = remapping (indexedText (snapText g)) text
-                 in checked {snapGoals = snapGoals (remapSnapshot move version text g), snapLastGood = True}
-              _ -> checked
+        snap <- case good of
+          Just g | not (snapLoaded checked) -> do
+            moved <- liftIO (movedTo srv nuri version text g)
+            pure checked {snapGoals = snapGoals moved, snapLastGood = True}
+          _ -> pure checked
         superseded <- liftIO $ atomically do
           stored <- M.lookup nuri <$> readTVar (srvSnapshots srv)
           let newer = maybe False ((> version) . snapVersion) stored
@@ -534,23 +564,51 @@ diagnostic s d =
     Nothing
     Nothing
 
+-- | The document's snapshot for its current text. While a check of the
+--   document is pending this waits for it a little, and then, like after an
+--   aborted or failed check, gives the last snapshot moved onto the current
+--   text.
 fromSnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 fromSnapshot srv uri k = do
   let nuri = toNormalizedUri uri
-  wanted <- fmap virtualFileVersion <$> getVirtualFile nuri
-  let current snaps checks = case (M.lookup nuri snaps, wanted) of
+  vf <- getVirtualFile nuri
+  let wanted = virtualFileVersion <$> vf
+      ready snaps checks = case (M.lookup nuri snaps, wanted) of
         (Just s, Just v) | snapVersion s >= v -> Just (Just s)
         (Just s, Nothing) -> Just (Just s)
         (found, _) | not (M.member nuri checks) -> Just found
         _ -> Nothing
-  now <- liftIO (current <$> readTVarIO (srvSnapshots srv) <*> readTVarIO (srvChecks srv))
+      current = traverse \s -> case vf of
+        Just f | snapVersion s < virtualFileVersion f -> liftIO (movedTo srv nuri (virtualFileVersion f) (virtualFileText f) s)
+        _ -> pure s
+  now <- liftIO (ready <$> readTVarIO (srvSnapshots srv) <*> readTVarIO (srvChecks srv))
   case now of
-    Just found -> k found
+    Just found -> k =<< current found
     Nothing -> inBackground do
-      found <- liftIO . timeout 30000000 . atomically $ do
-        r <- current <$> readTVar (srvSnapshots srv) <*> readTVar (srvChecks srv)
+      deadline <- liftIO (M.lookup nuri <$> readTVarIO (srvDeadlines srv))
+      wait <- liftIO (maybe (pure 0) (\d -> diffUTCTime d <$> getCurrentTime) deadline)
+      found <- liftIO . timeout (max 0 (round (wait * 1000000))) . atomically $ do
+        r <- ready <$> readTVar (srvSnapshots srv) <*> readTVar (srvChecks srv)
         maybe retry pure r
-      k (join found)
+      stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+      k =<< current (fromMaybe stored found)
+
+-- | A snapshot moved onto a later version of its document's text, through
+--   the edits made since, or by comparing the texts when those are not
+--   known.
+movedTo :: Server -> NormalizedUri -> Int32 -> T.Text -> Snapshot -> IO Snapshot
+movedTo srv nuri version text s = do
+  edits <- M.lookup nuri <$> readTVarIO (srvEdits srv)
+  let chain from = \case
+        _ | from == version -> Just (Move Just Just)
+        (a, b, m) : rest | a == from, b <= version -> andThen m <$> chain b rest
+        _ -> Nothing
+      consistent e = edVersion e /= version || edText e == text
+      tracked = do
+        e <- edits
+        if consistent e then chain (snapVersion s) (dropWhile (\(a, _, _) -> a /= snapVersion s) (reverse (edMoves e))) else Nothing
+      move = fromMaybe (fst (remapping (indexedText (snapText s)) text)) tracked
+  pure (remapSnapshot move version text s)
 
 anySnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 anySnapshot srv uri k = do
@@ -1034,15 +1092,16 @@ goalParams :: J.Value -> J.Parser (Uri, Position, Rewrite)
 goalParams = J.withObject "agda/goal" \o ->
   (,,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..: "position" <*> (maybe Simplified rewriteOf <$> o J..:? "rewrite")
 
-goalsResult :: Maybe Snapshot -> Maybe J.Value -> Maybe Position -> Bool -> J.Value
-goalsResult found info pos checking = case found of
-  Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking]
+goalsResult :: Maybe Snapshot -> Maybe J.Value -> Maybe Position -> (Bool, Bool) -> J.Value
+goalsResult found info pos (checking, outdated) = case found of
+  Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking, "outdated" .= outdated]
   Just s ->
     J.object
       [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= goalType g] | g <- snapGoals s]
       , "current" .= (goalId <$> (pos >>= goalAt s . positionToOffset (snapText s)))
       , "loaded" .= snapLoaded s
       , "checking" .= checking
+      , "outdated" .= outdated
       , "info" .= fromMaybe J.Null info
       , "diagnostics"
           .= [ J.object

@@ -195,6 +195,15 @@ tests root =
         liftIO do
           assertBool ("type: " <> show (hoverText h)) ("Nat.ℕ : Set" `T.isInfixOf` hoverText h)
           assertBool ("kind: " <> show (hoverText h)) ("data" `T.isInfixOf` hoverText h)
+    , testCase "hover shows the type of a name renamed when opened" $ session root do
+        liftIO (TIO.writeFile (root </> "Renamed.agda") "module Renamed where\n\nopen import Nat renaming (ℕ to N; _+_ to _plus_)\n\nx : N\nx = zero plus zero\n")
+        (doc, _) <- openChecked "Renamed.agda"
+        text <- documentContents doc
+        n <- getHover doc (positionOf "N\nx =" text)
+        plus <- getHover doc (positionOf "plus zero\n" text)
+        liftIO do
+          assertBool (show (hoverText n)) ("Nat.ℕ : Set" `T.isInfixOf` hoverText n)
+          assertBool (show (hoverText plus)) ("Nat._+_ : N → N → N" `T.isInfixOf` hoverText plus)
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

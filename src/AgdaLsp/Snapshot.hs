@@ -219,7 +219,11 @@ takeSnapshot file version text result goalTypes = do
       setScope inside
       recomputeInverseScope
       found <- nameInfos record modules own wanted
-      renamed <- renamedNames record inside [(d, sliceOffsets ti (tokFrom t) (tokTo t)) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found)]
+      let here = moduleText (iTopLevelModuleName iface)
+          writtenAt d = do
+            t <- if dsModule d == here then IM.lookup (dsPos d) tokens else Nothing
+            Just (sliceOffsets ti (tokFrom t) (tokTo t))
+      renamed <- renamedNames record inside [(d, written) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found), Just written <- [writtenAt d]]
       syms <- documentSymbols file ti (iModuleName iface) own
       cls <- clauseVariables record file ti tokens own
       params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
@@ -342,25 +346,22 @@ goalContext record file ii =
   )
     `catchError` \_ -> pure []
 
+-- | Names whose binding site is not a definition's, such as the new name
+--   of a renaming: each is resolved in the scope by the full name written at
+--   that site, when the scope has exactly one name for it.
 renamedNames :: Record -> ScopeInfo -> [(DefSite, T.Text)] -> TCM (M.Map DefSite NameInfo)
 renamedNames record scope unresolved = do
-  let byText =
-        M.fromListWith
-          (\_ old -> old)
-          [ (key, a)
-          | (c, as) <- M.toList (nsNames (everythingInScope scope))
-          , a <- take 1 (foldr (:) [] as)
-          , key <- T.pack (prettyShow c) : [T.pack part | C.Id part <- foldr (:) [] (C.nameParts c)]
-          ]
-  found <- forM (M.toList (M.fromList unresolved)) \(site, txt) -> case M.lookup txt byText of
-    Nothing -> pure Nothing
-    Just a ->
-      ( do
-          d <- getConstInfo (anameName a)
-          ty <- record =<< prettyTCM (defType d)
-          pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
-      )
-        `catchError` \_ -> pure Nothing
+  let names = nsNames (everythingInScope scope)
+  found <- forM (M.toList (M.fromList unresolved)) \(site, written) ->
+    case [as | (c, as) <- M.toList names, T.pack (prettyShow c) == written] of
+      [as] | [a] <- F.toList as ->
+        ( do
+            d <- getConstInfo (anameName a)
+            ty <- record =<< prettyTCM (defType d)
+            pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
+        )
+          `catchError` \_ -> pure Nothing
+      _ -> pure Nothing
   pure (M.fromList (catMaybes found))
 
 qualifiedEntries :: ScopeInfo -> M.Map T.Text [Entry]

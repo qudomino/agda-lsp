@@ -35,7 +35,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -201,13 +201,54 @@ tests root =
         actions <- getCodeActions doc (Range p p)
         let titles = [a ^. L.title | InR a <- actions]
         liftIO $ forM_ ["Give", "Refine", "Case split", "Auto"] \t -> assertBool (T.unpack t <> " in " <> show titles) (t `elem` titles)
+    , testCase "case split keeps the indentation of the clause" $ session root do
+        (doc, _) <- openChecked "Split.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! m !}" text) "makeCase" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("\n  f zero = " `T.isInfixOf` after && "\n  f (suc m) = " `T.isInfixOf` after)
+    , testCase "case split in a lambda where puts the clauses on lines of their own" $ session root do
+        (doc, _) <- openChecked "Split.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! n !}" text) "makeCase" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("h = λ where\n  zero → " `T.isInfixOf` after && "\n  (suc n) → " `T.isInfixOf` after)
+    , testCase "refine on an empty hole of function type introduces a lambda" $ session root do
+        (doc, _) <- openChecked "Split.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! !}" text) "refineOrIntro" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("k = λ x " `T.isInfixOf` after)
+    , testCase "give with an expression typed in, not in the hole" $ session root do
+        (doc, _) <- openChecked "Split.agda"
+        text <- documentContents doc
+        let Position l c = positionOf "d n = {! !}" text
+        _ <- run doc (Position l (c + 6)) "give" ["expr" .= ("suc n" :: T.Text)]
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("d n = suc n" `T.isInfixOf` after)
+    , testCase "question marks become holes one can type into" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("pred n = {! !}" `T.isInfixOf` after)
+    , testCase "load checks again what changed on disk" $ session root do
+        (doc, diags) <- openChecked "LoadB.agda"
+        liftIO $ assertEqual "first" [] diags
+        liftIO (TIO.writeFile (root </> "LoadA.agda") "module LoadA where\n\nopen import Nat\n\na : ℕ\na = Set\n")
+        out <- run doc (Position 0 0) "load" []
+        liftIO (TIO.writeFile (root </> "LoadA.agda") "module LoadA where\n\nopen import Nat\n\na : ℕ\na = zero\n")
+        liftIO $ assertBool (rendered out) ("\"loaded\":false" `isInfixOf` rendered out)
     , testCase "case split replaces the clause with Agda's clauses" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc
         _ <- run doc (positionOf "?" text) "makeCase" ["expr" .= ("n" :: T.Text)]
         _ <- recheck
         after <- documentContents doc
-        liftIO $ assertBool (T.unpack after) ("pred zero = ?" `T.isInfixOf` after && "pred (suc n) = ?" `T.isInfixOf` after)
+        liftIO $ assertBool (T.unpack after) ("pred zero = " `T.isInfixOf` after && "pred (suc n) = " `T.isInfixOf` after)
     , testCase "give replaces the hole with its contents" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc
@@ -347,10 +388,11 @@ tests root =
         out <- run doc (Position 0 0) "give" []
         liftIO $ assertBool (show out) ("no goal here" `isInfixOf` rendered out)
     , testCase "rapid edits leave the diagnostics of the last text" $ session root do
-        (doc, _) <- openChecked "Goals.agda"
+        liftIO (TIO.writeFile (root </> "Rapid.agda") "module Rapid where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
+        (doc, _) <- openChecked "Rapid.agda"
         let edit t = changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument t))]
-        forM_ [1 :: Int .. 5] \i -> edit ("module Goals where\n\nopen import Nat\n\nx : ℕ\nx = broken" <> T.pack (show i) <> "\n")
-        edit "module Goals where\n\nopen import Nat\n\nx : ℕ\nx = zero\n"
+        forM_ [1 :: Int .. 5] \i -> edit ("module Rapid where\n\nopen import Nat\n\nx : ℕ\nx = broken" <> T.pack (show i) <> "\n")
+        edit "module Rapid where\n\nopen import Nat\n\nx : ℕ\nx = zero\n"
         let settle = do
               ds <- waitForDiagnostics
               current <- getCurrentDiagnostics doc

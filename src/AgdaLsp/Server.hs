@@ -42,7 +42,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Language.LSP.Protocol.Lens qualified as L
 import Language.LSP.Protocol.Message hiding (Request)
-import Language.LSP.Protocol.Types
+import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
 import System.Directory (doesFileExist, withCurrentDirectory)
@@ -254,6 +254,10 @@ check srv nuri = do
         publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
         sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "loaded" .= snapLoaded snap])
         refreshTokens
+        let ti = snapText snap
+            questionMarks = [Edit (goalFrom g) (goalTo g) "{! !}" | g <- snapGoals snap, sliceOffsets ti (goalFrom g) (goalTo g) == "?"]
+        current <- fmap virtualFileVersion <$> getVirtualFile nuri
+        unless (null questionMarks || current /= Just version) (applyEdits uri version ti "Goals" questionMarks)
   liftIO (atomically (modifyTVar' (srvSettled srv) (S.insert nuri)))
   where
     internalError e =
@@ -541,7 +545,13 @@ runCommand srv uri pos r = do
     (Nothing, _) -> failure ("unknown command " <> reqCommand r)
     (_, Nothing) -> failure "this document is not a file"
     (Just spec, Just file) -> do
-      snap <- currentSnapshot srv nuri
+      snap <-
+        if reqCommand r == "load"
+          then do
+            liftIO (modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks))
+            check srv nuri
+            liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+          else currentSnapshot srv nuri
       case snap of
         Nothing -> failure "this document is not open"
         Just s
@@ -574,10 +584,9 @@ runCommand srv uri pos r = do
                     Right (Ran (Left msg) _ _) -> failure msg
                     Right (Ran (Right ()) responses encoded) -> do
                       let goalOffsets n = (\g -> (goalFrom g, goalTo g)) <$> lookupGoal s n
-                          edits = editsOf ti goalOffsets responses
-                      unless (null edits) do
-                        let changes = M.singleton uri [TextEdit (rangeOfOffsets ti (editFrom e) (editTo e)) (editText e) | e <- sortOn (negate . editFrom) edits]
-                        void (sendRequest SMethod_WorkspaceApplyEdit (ApplyWorkspaceEditParams (Just (csTitle spec)) (WorkspaceEdit (Just changes) Nothing Nothing)) (const (pure ())))
+                          sent n = if Just n == (goalId <$> goal) then Just input else Nothing
+                          edits = editsOf ti goalOffsets sent responses
+                      unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)
                       display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "responses" .= encoded, "edited" .= not (null edits)])
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
@@ -589,6 +598,19 @@ runCommand srv uri pos r = do
       pure v
     failure :: T.Text -> Lsp J.Value
     failure msg = display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg])
+
+applyEdits :: Uri -> Int32 -> TextIndex -> T.Text -> [Edit] -> Lsp ()
+applyEdits uri version ti label edits =
+  void $
+    sendRequest
+      SMethod_WorkspaceApplyEdit
+      (ApplyWorkspaceEditParams (Just label) (WorkspaceEdit Nothing (Just [InL document]) Nothing))
+      (const (pure ()))
+  where
+    document =
+      TextDocumentEdit
+        (OptionalVersionedTextDocumentIdentifier uri (InL version))
+        [InL (TextEdit (rangeOfOffsets ti (editFrom e) (editTo e)) (editText e)) | e <- sortOn (negate . editFrom) edits]
 
 runInBackground :: Server -> IO a -> IO (Either SomeException a)
 runInBackground srv act = do

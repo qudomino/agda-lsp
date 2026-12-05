@@ -112,8 +112,8 @@ interactionFor r file goal input = case (reqCommand r, goal) of
     goalCommand = \case
       "give" -> Just (Cmd_give (if reqFlag r then WithForce else WithoutForce))
       "refine" -> Just Cmd_refine
-      "refineOrIntro" -> Just (Cmd_refine_or_intro True)
-      "intro" -> Just (Cmd_intro True)
+      "refineOrIntro" -> Just (Cmd_refine_or_intro (reqFlag r))
+      "intro" -> Just (Cmd_intro (reqFlag r))
       "elaborateGive" -> Just (Cmd_elaborate_give rw)
       "makeCase" -> Just Cmd_make_case
       "autoOne" -> Just (Cmd_autoOne rw)
@@ -139,13 +139,15 @@ holeContents t =
     Just inner -> T.strip inner
     Nothing -> ""
 
-editsOf :: TextIndex -> (Int -> Maybe (Int, Int)) -> [Response] -> [Edit]
-editsOf ti goalOffsets = concatMap edit
+editsOf :: TextIndex -> (Int -> Maybe (Int, Int)) -> (Int -> Maybe T.Text) -> [Response] -> [Edit]
+editsOf ti goalOffsets sent = concatMap edit
   where
     edit = \case
       Resp_GiveAction (InteractionId n) result
         | Just (from, to) <- goalOffsets n ->
-            let inside = holeContents (sliceOffsets ti from to)
+            let inside = case sent n of
+                  Just e | not (T.null e) -> e
+                  _ -> holeContents (sliceOffsets ti from to)
              in [ Edit from to case result of
                     Give_String str -> T.pack str
                     Give_Paren -> "(" <> inside <> ")"
@@ -158,34 +160,37 @@ editsOf ti goalOffsets = concatMap edit
       Resp_MakeCase (InteractionId n) variant clauses
         | Just (from, to) <- goalOffsets n -> case variant of
             Function -> [replaceLine from (map T.pack clauses)]
-            ExtendedLambda -> replaceLambdaClause from to (map T.pack clauses)
+            ExtendedLambda -> [replaceLambdaClause from to (map T.pack clauses)]
       _ -> []
+
+    text = indexedText ti
+    charBefore i = if i >= 2 && i - 2 < T.length text then Just (T.index text (i - 2)) else Nothing
+    lineStartOf off = off - T.length (T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off))
+    indentationOf lineStart = T.takeWhile (== ' ') (T.drop (lineStart - 1) text)
 
     parenthesise e = if T.any isSpace e then "(" <> e <> ")" else e
 
     replaceLine off clauses =
-      let lineStart = off - T.length before
-          before = T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off)
-          after = T.takeWhile (/= '\n') (T.drop (off - 1) (indexedText ti))
-          indent = T.takeWhile (== ' ') before
-       in Edit lineStart (off + T.length after) (T.intercalate ("\n" <> indent) clauses)
+      let lineStart = lineStartOf off
+          indent = indentationOf lineStart
+          lineEnd = lineStart + T.length (T.takeWhile (/= '\n') (T.drop (lineStart - 1) text))
+       in Edit (lineStart + T.length indent) lineEnd (T.intercalate ("\n" <> indent) clauses)
 
     replaceLambdaClause from to clauses =
-      let text = indexedText ti
-          back i depth
-            | i < 1 = Nothing
-            | otherwise = case T.index text (i - 1) of
-                '}' -> back (i - 1) (depth + 1)
-                '{' | depth == 0 -> Just (i + 1) | otherwise -> back (i - 1) (depth - 1)
-                ';' | depth == 0 -> Just (i + 1)
-                _ -> back (i - 1) depth
-          forward i depth
-            | i > T.length text = Nothing
-            | otherwise = case T.index text (i - 1) of
-                '{' -> forward (i + 1) (depth + 1)
-                '}' | depth == 0 -> Just i | otherwise -> forward (i + 1) (depth - 1)
-                ';' | depth == 0 -> Just i
-                _ -> forward (i + 1) depth
-       in case (back (from - 1) (0 :: Int), forward to (0 :: Int)) of
-            (Just s, Just e) -> [Edit s e (" " <> T.intercalate " ; " clauses <> " ")]
-            _ -> []
+      let lineStart = lineStartOf from
+          indent = indentationOf lineStart
+          firstCode = lineStart + T.length indent
+          back p depth
+            | charBefore p == Just ';' || depth < 0 || p <= firstCode = p
+            | otherwise =
+                let p' = p - 1
+                    depth' = case charBefore p' of
+                      Just '}' -> depth + 1
+                      Just '{' -> depth - 1
+                      _ -> depth
+                 in back p' depth'
+          start = back from (0 :: Int)
+          lambdaWhere = start == firstCode
+       in if lambdaWhere
+            then Edit start to (T.intercalate ("\n" <> indent) clauses)
+            else Edit start to (" " <> T.intercalate " ; " clauses)

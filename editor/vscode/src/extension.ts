@@ -250,6 +250,7 @@ function copyHelper(display: unknown): void {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   state = context.globalState;
   view = new GoalView(
+    context.extensionUri,
     () => client,
     () => currentRewrite(),
     (value) => context.globalState.update("agda-lsp.rewrite", value),

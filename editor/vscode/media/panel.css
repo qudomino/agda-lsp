@@ -1,0 +1,24 @@
+body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px 12px; }
+pre, li { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); }
+pre { margin: 4px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
+h3 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; font-weight: 600; }
+select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); }
+.status { color: var(--vscode-descriptionForeground); }
+.status.error { color: var(--vscode-errorForeground); }
+.empty, .dim { color: var(--vscode-descriptionForeground); }
+ul { list-style: none; padding: 0; margin: 0; }
+li { padding: 2px 4px; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+li.goal { cursor: pointer; }
+li.goal:hover { background: var(--vscode-list-hoverBackground); }
+li.current { background: var(--vscode-list-inactiveSelectionBackground); }
+.hole { color: var(--vscode-editorWarning-foreground); }
+.warning { color: var(--vscode-editorWarning-foreground); }
+.error { color: var(--vscode-errorForeground); }
+.heading { display: block; font-family: var(--vscode-font-family); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 8px 0 2px; border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
+.name { cursor: pointer; }
+.name:hover { text-decoration: underline; }
+.actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; padding: 2px 8px; border-radius: 2px; cursor: pointer; font-size: 0.9em; }
+button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+#tooltip { position: fixed; z-index: 10; display: none; max-width: 90%; padding: 4px 8px; background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground); border: 1px solid var(--vscode-editorHoverWidget-border); font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; pointer-events: none; }

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "module": "es2022",
+    "target": "es2022",
+    "lib": [
+      "es2022",
+      "dom"
+    ],
+    "outDir": "out/webview",
+    "rootDir": "src/webview",
+    "strict": true,
+    "types": []
+  },
+  "include": [
+    "src/webview"
+  ]
+}

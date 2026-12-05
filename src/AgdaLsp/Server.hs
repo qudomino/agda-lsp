@@ -816,6 +816,13 @@ fromSnapshot srv uri k = do
 --   known.
 movedTo :: Server -> NormalizedUri -> Int32 -> T.Text -> Snapshot -> IO Snapshot
 movedTo srv nuri version text s = do
+  move <- moveSince srv nuri version text s
+  pure (remapSnapshot move version text s)
+
+-- | The move from a snapshot's text to a later version of its document's
+--   text.
+moveSince :: Server -> NormalizedUri -> Int32 -> T.Text -> Snapshot -> IO Move
+moveSince srv nuri version text s = do
   edits <- M.lookup nuri <$> readTVarIO (srvEdits srv)
   let chain from = \case
         _ | from == version -> Just mempty
@@ -825,8 +832,7 @@ movedTo srv nuri version text s = do
       tracked = do
         e <- edits
         if consistent e then chain (snapVersion s) (dropWhile (\(a, _, _) -> a /= snapVersion s) (reverse (edMoves e))) else Nothing
-      move = fromMaybe (fst (remapping (indexedText (snapText s)) (agdaText text))) tracked
-  pure (remapSnapshot move version text s)
+  pure (fromMaybe (fst (remapping (indexedText (snapText s)) (agdaText text))) tracked)
 
 anySnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 anySnapshot srv uri k = do
@@ -1228,12 +1234,16 @@ runCommand srv uri pos r = do
                 | otherwise -> do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
                       isolated = if compiling then localStateCommandM else id
+                  good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
+                  toCurrent <- case good of
+                    Just g | not (snapLoaded s) -> liftIO (moveRange <$> moveSince srv nuri (snapVersion s) (indexedText ti) g)
+                    _ -> pure Just
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
                       Just g -> lift do
                         ip <- lookupInteractionPoint (InteractionId (goalId g))
-                        pure (Just (ipRange ip), clauseOffsets file (ipClause ip))
+                        pure (Just (ipRange ip), clauseOffsets file (ipClause ip) >>= toCurrent)
                       Nothing -> pure (Nothing, Nothing)
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
                       Left msg -> pure (Ran (Left msg) [] [] Nothing M.empty)

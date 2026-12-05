@@ -1018,6 +1018,15 @@ tests root =
           assertBool (T.unpack after) ("h zero" `T.isInfixOf` after && not ("h x =" `T.isInfixOf` after))
           assertBool (T.unpack after) ("b = zero" `T.isInfixOf` after && "b = (suc y)" `T.isInfixOf` after)
           assertBool (T.unpack after) ("w zero" `T.isInfixOf` after && "helper = zero" `T.isInfixOf` after)
+    , testCase "case split in a document with an error moves the clause onto the current text" $ session root do
+        liftIO (TIO.writeFile (root </> "Intro.agda") "module Intro where\n\ndata pol : Set where\n  ⊕ ⊖ : pol\n\ninv : pol → pol\ninv = {! !}\n\nnext : pol\nnext = ⊕\n")
+        (doc, _) <- openChecked "Intro.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "-- a note\n")), TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 10 7) (Position 10 8)) Nothing "Set"))]
+        _ <- recheck
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! !}" text) "makeCase" []
+        after <- documentContents doc
+        liftIO (assertBool (T.unpack after) ("\ninv : pol → pol\ninv x = ?\n\nnext" `T.isInfixOf` after))
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

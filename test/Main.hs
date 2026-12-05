@@ -7,6 +7,10 @@ import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
 import AgdaLsp.Keywords (keywordCandidates, keywords, lexedKeywords)
 import AgdaLsp.Snapshot (importOffset)
+import Agda.Interaction.Response qualified as AR
+import Agda.Syntax.Common qualified as AC
+import AgdaLsp.Commands qualified as Commands
+import AgdaLsp.Text qualified as Text
 import Data.Set qualified as S
 import Agda.Version qualified as Agda
 import Control.Lens ((^.), (^..), (^?))
@@ -509,6 +513,11 @@ tests root =
           text <- documentContents doc
           r <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf "Set" text) "Other")
           liftIO $ assertBool (show (r ^. L.result)) (either (const True) (const False) (r ^. L.result))
+    , testCase "the later lines of text that replaces a hole are indented past the hole, as in the Emacs mode" $ do
+        let ti = Text.indexText "f x = {! !}\n"
+            goal n = if n == 0 then Just (7, 12) else Nothing
+            edits = Commands.editsOf ti goal (const Nothing) (const Nothing) [AR.Resp_GiveAction (AC.InteractionId 0) (AR.Give_String "a ,\nb")]
+        map Commands.editText edits @?= ["a ,\n        b"]
     , testCase "a library file shows Agda's errors in it, and the libraries and directories it names that do not exist" $ do
         dir <- libraryProject root
         TIO.writeFile (dir </> "broken.agda-lib") "name: broken\ninclude: src missing\ndepend: helper, absent\nincluded: x\n"

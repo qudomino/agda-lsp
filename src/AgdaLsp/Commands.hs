@@ -166,16 +166,16 @@ editsOf ti goalOffsets clauseOffsets sent responses = concatMap edit responses
                   Just e | not (T.null e) -> e
                   _ -> holeContents (sliceOffsets ti from to)
              in [ Edit from to case result of
-                    Give_String str -> T.pack str
+                    Give_String str -> indented from (T.pack str)
                     Give_Paren -> "(" <> inside <> ")"
                     Give_NoParen -> inside
                 ]
       Resp_SolveAll sols ->
-        [Edit from to (parenthesise (T.pack (prettyShow e))) | (InteractionId n, e) <- sols, n `notElem` given, Just (from, to) <- [goalOffsets n]]
+        [Edit from to (indented from (parenthesise (T.pack (prettyShow e)))) | (InteractionId n, e) <- sols, n `notElem` given, Just (from, to) <- [goalOffsets n]]
       Resp_Mimer (InteractionId n) (Just str)
         | n `notElem` given
         , Just (from, to) <- goalOffsets n ->
-            [Edit from to (parenthesise (T.pack str))]
+            [Edit from to (indented from (parenthesise (T.pack str)))]
       Resp_MakeCase (InteractionId n) variant clauses
         | Just (from, to) <- clauseOffsets n -> [replaceClause variant from to (map T.pack clauses)]
       _ -> []
@@ -184,6 +184,8 @@ editsOf ti goalOffsets clauseOffsets sent responses = concatMap edit responses
     lineStartOf off = off - T.length (T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off))
 
     parenthesise e = if T.any isSpace e then "(" <> e <> ")" else e
+
+    indented from = T.replace "\n" ("\n" <> T.replicate (from - lineStartOf from + 2) " ")
 
     replaceClause variant from to clauses =
       let lineStart = lineStartOf from

@@ -429,7 +429,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   register("whyInScope", goalOrTopLevel("whyInScope", "whyInScopeToplevel", "Name"));
   register("compile", async (a?: Args) => {
     const backend = a?.backend ?? (await vscode.window.showQuickPick(["GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX", "HTML"], { placeHolder: "Backend" }));
-    if (backend) await run("compile", { ...a, backend });
+    if (!backend) return;
+    const editor = agdaEditor();
+    if (editor?.document.isDirty) await editor.document.save();
+    await run("compile", { ...a, backend });
   });
   register("toggleImplicit", () => run("toggleImplicit"));
   register("toggleIrrelevant", () => run("toggleIrrelevant"));

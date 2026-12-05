@@ -876,6 +876,18 @@ tests root =
           assertBool (rendered compiled) ("CompilationOk" `isInfixOf` rendered compiled)
           written <- doesFileExist (root </> "latex" </> "Nat.tex")
           assertBool "LaTeX written next to the module" written
+    , testCase "compile refuses unsaved text, and a failed compile leaves the goals usable" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        failed <- run doc (Position 0 0) "compile" ["backend" .= ("GHC" :: T.Text)]
+        goal <- run doc (positionOf "{! m + zero !}" text) "goalType" []
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "\n"))]
+        _ <- recheck
+        unsaved <- run doc (Position 0 0) "compile" ["backend" .= ("LaTeX" :: T.Text)]
+        liftIO do
+          assertBool (rendered failed) (not ("CompilationOk" `isInfixOf` rendered failed))
+          assertBool (rendered goal) ("CurrentGoal" `isInfixOf` rendered goal)
+          assertBool (rendered unsaved) ("save it first" `isInfixOf` rendered unsaved)
     , testCase "abort answers and the server goes on" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null

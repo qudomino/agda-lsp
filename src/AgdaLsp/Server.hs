@@ -1,9 +1,12 @@
+{-# LANGUAGE MultiWayIf #-}
+
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 
 module AgdaLsp.Server (run) where
 
-import Agda.Interaction.Base (ComputeMode (..), Interaction' (..), Rewrite (..))
+import Agda.Interaction.Base (CommandState (..), ComputeMode (..), Interaction' (..), Rewrite (..))
+import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
 import Agda.Utils.FileName (filePath)
@@ -25,12 +28,12 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
-import Control.Exception (SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, toException, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, toException, try)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Except (catchError)
-import Control.Monad.State (lift)
+import Control.Monad.State (lift, modify)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.Aeson.KeyMap qualified as KM
@@ -52,7 +55,7 @@ import Language.LSP.Protocol.Message hiding (Request)
 import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
-import System.Directory (canonicalizePath, doesFileExist, withCurrentDirectory)
+import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath (takeDirectory, takeExtension, takeFileName)
 import System.Timeout (timeout)
 
@@ -997,6 +1000,13 @@ clauseOffsets file = \case
   IPClause {ipcClause = c} -> offsetsIn file (P.fuseRange (A.clauseLHS c) (A.clauseRHS c))
   IPNoClause -> Nothing
 
+differsFromDisk :: FilePath -> T.Text -> IO Bool
+differsFromDisk file text = do
+  disk <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
+  pure case disk of
+    Right bytes | Right t <- TE.decodeUtf8' bytes -> agdaText t /= text
+    _ -> True
+
 data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int))
 
 runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp J.Value
@@ -1019,12 +1029,16 @@ runCommand srv uri pos r = do
                   input = case goal of
                     Just g -> fromMaybe (holeContents (sliceOffsets ti (goalFrom g) (goalTo g))) (reqExpr r)
                     Nothing -> fromMaybe "" (reqExpr r)
-              if csGoal spec && null goal
-                then failure "there is no goal here: put the cursor in a hole ({! !} or ?)"
-                else do
-                  let inDirectory = if reqCommand r == "compile" then withCurrentDirectory (takeDirectory file) else id
+              let compiling = reqCommand r == "compile"
+              unsaved <- if compiling then liftIO (differsFromDisk file (indexedText ti)) else pure False
+              if
+                | csGoal spec && null goal -> failure "there is no goal here: put the cursor in a hole ({! !} or ?)"
+                | unsaved -> failure "compiling reads the file from disk: save it first"
+                | otherwise -> do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
-                  outcome <- liftIO . runInBackground srv . inDirectory . inState (srvSession srv) file $ do
+                      asInteraction st = st {optionsOnReload = (optionsOnReload st) {optGHCiInteraction = True}}
+                      isolated = if compiling then \act -> localStateCommandM (modify asInteraction >> act) else id
+                  outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
                       Just g -> lift do
@@ -1034,7 +1048,7 @@ runCommand srv uri pos r = do
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
                       Left msg -> pure (Ran (Left msg) [] [] Nothing)
                       Right cmd -> do
-                        ran <- runInteractionCommand file cmd
+                        ran <- isolated (runInteractionCommand file cmd)
                         rs <- takeResponses (srvSession srv)
                         encoded <- encodeDisplayed rs
                         pure (Ran (if ran then Right () else Left "the document is not loaded") rs encoded clause)

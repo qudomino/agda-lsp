@@ -64,7 +64,14 @@ interface GoalDetails {
 type Display =
   | { kind: "Failure"; message: string }
   | { kind: "Loaded"; loaded: boolean }
-  | { kind: "Responses"; command: string; responses: AgdaResponse[]; edited: boolean };
+  | { kind: "Responses"; command: string; goal?: number | null; responses: AgdaResponse[]; edited: boolean };
+
+const goalDisplays = ["Goal type etc.", "Context", "Current goal"];
+
+function goalDisplay(display: Display | undefined): (Display & { kind: "Responses" }) | undefined {
+  if (display?.kind !== "Responses" || display.goal === undefined || display.goal === null) return undefined;
+  return display.responses.some((r) => r.rendered && goalDisplays.includes(r.rendered.title)) ? display : undefined;
+}
 
 interface Style {
   colour?: string;
@@ -112,7 +119,7 @@ interface State {
   progress?: { uri: string; lines: string[] };
 }
 
-type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" };
+type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" } | { kind: "dismiss" };
 
 let nextTooltip = 0;
 
@@ -120,8 +127,13 @@ function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "styles":
       return { ...state, styles: action.styles, tooltip: undefined };
-    case "goals":
-      return { ...state, view: action, tooltip: undefined };
+    case "goals": {
+      const shown = goalDisplay(state.display?.display);
+      const stale = shown && (state.display?.uri !== action.uri || action.goal?.goal !== shown.goal);
+      return { ...state, view: action, display: stale ? undefined : state.display, tooltip: undefined };
+    }
+    case "dismiss":
+      return { ...state, display: undefined };
     case "display":
       return { ...state, display: action.display.kind === "Loaded" ? undefined : { uri: action.uri, display: action.display }, tooltip: undefined };
     case "progress":
@@ -235,15 +247,19 @@ function Response({ response, styles, dispatch }: { response: AgdaResponse; styl
   return <pre>{JSON.stringify(response.info ?? response)}</pre>;
 }
 
-function GoalSection({ view, styles, dispatch }: { view: NonNullable<State["view"]>; styles: Record<string, Style>; dispatch: Dispatch }) {
+function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<State["view"]>; display?: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
   const { goals, goal } = view;
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
   if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
+  const asked = goalDisplay(display);
+  const responses = asked && asked.goal === goal.goal ? asked.responses : goal.responses;
   return (
     <>
-      <pre class="hole">?{goal.goal}</pre>
-      {goal.responses.length ? (
-        goal.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
+      <h3>
+        Goal <span class="hole">?{goal.goal}</span>
+      </h3>
+      {responses.length ? (
+        responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
       ) : (
         <p class="empty">Nothing to show.</p>
       )}
@@ -258,20 +274,16 @@ function GoalSection({ view, styles, dispatch }: { view: NonNullable<State["view
   );
 }
 
-function GoalList({ goals, styles, dispatch }: { goals: Goals; styles: Record<string, Style>; dispatch: Dispatch }) {
-  if (!goals.goals.length) return <p class="empty">None.</p>;
-  const all = goals.info?.rendered;
+function GoalList({ goals }: { goals: Goals }) {
+  const others = goals.goals.filter((g) => g.id !== goals.current);
+  if (!others.length) return null;
   return (
     <>
-      {all ? (
-        <pre>
-          <Segments segments={all.segments} styles={styles} dispatch={dispatch} />
-        </pre>
-      ) : null}
+      <h3>{goals.current === null ? "Goals" : "Other goals"}</h3>
       <ul>
-        {goals.goals.map((g) => (
-          <li key={g.id} class={`goal${g.id === goals.current ? " current" : ""}`} onClick={() => vscode.postMessage({ kind: "reveal", id: g.id })}>
-            <span class="hole">?{g.id}</span> {all ? <span class="dim">line {g.range.start.line + 1}</span> : `: ${g.type}`}
+        {others.map((g) => (
+          <li key={g.id} class="goal" onClick={() => vscode.postMessage({ kind: "reveal", id: g.id })}>
+            <span class="hole">?{g.id}</span> : {g.type} <span class="dim">· line {g.range.start.line + 1}</span>
           </li>
         ))}
       </ul>
@@ -280,7 +292,9 @@ function GoalList({ goals, styles, dispatch }: { goals: Goals; styles: Record<st
 }
 
 function Problems({ goals }: { goals: Goals }) {
-  const diagnostics = goals.diagnostics ?? [];
+  const diagnostics = (goals.diagnostics ?? []).filter(
+    (d, i, all) => all.findIndex((e) => e.severity === d.severity && e.message === d.message && JSON.stringify(e.range) === JSON.stringify(d.range)) === i,
+  );
   if (!diagnostics.length) return null;
   return (
     <>
@@ -295,18 +309,24 @@ function Problems({ goals }: { goals: Goals }) {
 }
 
 function Output({ display, styles, dispatch }: { display: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
+  if (goalDisplay(display)) return null;
+  const close = (
+    <button class="close" title="Close" onClick={() => dispatch({ kind: "dismiss" })}>
+      ×
+    </button>
+  );
   switch (display.kind) {
     case "Failure":
       return (
         <>
-          <h3>Output</h3>
+          <h3>Output {close}</h3>
           <pre class="error">{display.message}</pre>
         </>
       );
     case "Loaded":
       return (
         <>
-          <h3>Output</h3>
+          <h3>Output {close}</h3>
           <pre class={display.loaded ? "dim" : "error"}>{display.loaded ? "Checked." : "The document has errors."}</pre>
         </>
       );
@@ -314,7 +334,9 @@ function Output({ display, styles, dispatch }: { display: Display; styles: Recor
       const title = display.responses.find((r) => r.rendered)?.rendered?.title ?? display.command;
       return (
         <>
-          <h3>{title}</h3>
+          <h3>
+            {title} {close}
+          </h3>
           {display.responses.length ? (
             display.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
           ) : (
@@ -357,10 +379,12 @@ function Panel() {
           <pre class="progress dim">{state.progress.lines.slice(-12).join("\n")}</pre>
         </>
       ) : null}
-      <h3>Goal</h3>
-      {view ? <GoalSection view={view} styles={state.styles} dispatch={dispatch} /> : <p class="empty">No Agda file.</p>}
-      <h3>Goals</h3>
-      {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
+      {view ? (
+        <GoalSection view={view} display={state.display?.uri === view.uri ? state.display.display : undefined} styles={state.styles} dispatch={dispatch} />
+      ) : (
+        <p class="empty">No Agda file.</p>
+      )}
+      {view ? <GoalList goals={view.goals} /> : null}
       {view ? <Problems goals={view.goals} /> : null}
       {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} styles={state.styles} dispatch={dispatch} /> : null}
       {state.tooltip ? (

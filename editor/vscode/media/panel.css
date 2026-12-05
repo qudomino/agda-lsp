@@ -24,3 +24,6 @@ button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .tooltip { position: fixed; z-index: 10; max-width: 90%; padding: 4px 8px; background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground); border: 1px solid var(--vscode-editorHoverWidget-border); font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; pointer-events: none; }
 .table { display: grid; grid-template-columns: fit-content(40%) 1fr; column-gap: 1ch; }
 .cell { min-width: 0; }
+h3 .close { float: right; background: none; color: var(--vscode-descriptionForeground); padding: 0 4px; font-size: 1.2em; line-height: 1; }
+h3 .close:hover { color: var(--vscode-foreground); }
+h3 .hole { text-transform: none; }

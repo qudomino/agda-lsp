@@ -1063,7 +1063,7 @@ runCommand srv uri pos r = do
                           clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
                           edits = editsOf ti goalOffsets clauseOf sent responses
                       unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)
-                      display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "responses" .= encoded, "edited" .= not (null edits)])
+                      display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= not (null edits)])
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
       g : _ -> Just g

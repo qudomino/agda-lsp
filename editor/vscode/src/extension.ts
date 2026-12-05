@@ -5,6 +5,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { Decorations } from "./decorations";
 import { GoalView, Goals, isAgda } from "./panel";
+import { installedServers, resolve, Server } from "./versions";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
@@ -30,9 +31,56 @@ function config(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration("agda-lsp");
 }
 
-function serverOptions(): ServerOptions {
-  const env = { ...process.env, ...config().get<Record<string, string>>("server.env", {}) };
-  return { command: config().get<string>("server.path", "agda-lsp"), transport: TransportKind.stdio, options: { env } };
+let status: vscode.StatusBarItem | undefined;
+let current: Server | undefined;
+
+function serverOptions(server: Server): ServerOptions {
+  return { command: server.command, transport: TransportKind.stdio, options: { env: { ...process.env, ...server.env } } };
+}
+
+function settings() {
+  return {
+    serverPath: config().get<string>("server.path", "agda-lsp"),
+    agdaVersion: config().get<string>("agdaVersion", ""),
+    agda: config().get<string>("agda", ""),
+    env: config().get<Record<string, string>>("server.env", {}),
+  };
+}
+
+async function build(id: string): Promise<void> {
+  const source = config().get<string>("sourceDirectory", "");
+  if (!source) {
+    void vscode.window.showErrorMessage(`Set agda-lsp.sourceDirectory to the agda-lsp repository, or run scripts/install.sh --agda ${id} --no-extension there.`);
+    return;
+  }
+  const terminal = vscode.window.createTerminal({ name: `agda-lsp for Agda ${id}`, cwd: source });
+  terminal.show();
+  terminal.sendText(`./scripts/install.sh --agda ${id} --no-extension; exit`);
+  const done = vscode.window.onDidCloseTerminal((t) => {
+    if (t !== terminal) return;
+    done.dispose();
+    void restart();
+  });
+}
+
+async function chooseAgda(): Promise<void> {
+  const servers = installedServers(config().get<string>("server.path", "agda-lsp"));
+  type Item = vscode.QuickPickItem & { action: () => Thenable<void> };
+  const target = vscode.workspace.workspaceFolders ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const set = async (agdaVersion: string, agda: string) => {
+    await config().update("agdaVersion", agdaVersion || undefined, target);
+    await config().update("agda", agda || undefined, target);
+  };
+  const items: Item[] = [
+    { label: "Match an agda executable…", description: "use the server built from the same Agda, sharing its interface files", action: async () => {
+      const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Use this agda" });
+      if (picked?.[0]) await set("", picked[0].fsPath);
+    } },
+    ...servers.map((s) => ({ label: `Agda ${s.id}`, description: s.path, action: () => set(s.id, "") })),
+    { label: "Default", description: config().get<string>("server.path", "agda-lsp"), action: () => set("", "") },
+  ];
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: current ? `In use: Agda ${current.label}` : "Agda version for this workspace" });
+  if (pick) await pick.action();
 }
 
 const clientOptions: LanguageClientOptions = {
@@ -59,20 +107,9 @@ const clientOptions: LanguageClientOptions = {
   synchronize: { configurationSection: "agda-lsp" },
 };
 
-function serverBinary(): string | undefined {
-  const command = config().get<string>("server.path", "agda-lsp");
-  if (path.isAbsolute(command)) return command;
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(dir, command);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
 let watched: string | undefined;
 
-function watchServer(): void {
-  const binary = serverBinary();
+function watchServer(binary: string): void {
   if (binary === watched) return;
   if (watched) fs.unwatchFile(watched);
   watched = binary;
@@ -83,8 +120,27 @@ function watchServer(): void {
 }
 
 async function start(): Promise<void> {
-  watchServer();
-  client = new LanguageClient("agda-lsp", "Agda", serverOptions(), clientOptions);
+  let resolved;
+  try {
+    resolved = await resolve(settings());
+  } catch (e) {
+    void vscode.window.showErrorMessage(`agda-lsp: ${e instanceof Error ? e.message : String(e)}`);
+    return;
+  }
+  if (resolved.kind === "missing") {
+    if (status) status.text = `$(warning) Agda ${resolved.label}`;
+    const answer = await vscode.window.showErrorMessage(`There is no agda-lsp built for Agda ${resolved.label}.`, "Build it", "Choose another");
+    if (answer === "Build it") await build(resolved.id);
+    if (answer === "Choose another") await chooseAgda();
+    return;
+  }
+  current = resolved.server;
+  if (status) {
+    status.text = current.label ? `Agda ${current.label}` : "Agda";
+    status.tooltip = `agda-lsp: ${current.command}`;
+  }
+  watchServer(current.command);
+  client = new LanguageClient("agda-lsp", "Agda", serverOptions(current), clientOptions);
   try {
     await client.start();
     client.onNotification("agda/checked", (p: { uri: string }) => {
@@ -314,6 +370,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   register("restart", restart);
   register("showPanel", () => view?.show(true));
   register("setRewrite", setRewrite);
+  register("chooseAgda", chooseAgda);
+  status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  status.command = "agda-lsp.chooseAgda";
+  status.text = "Agda";
+  context.subscriptions.push(status);
+  const showStatus = () => (isAgda(vscode.window.activeTextEditor?.document) ? status?.show() : status?.hide());
+  showStatus();
+  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(showStatus));
 
   context.subscriptions.push(
     vscode.window.onDidChangeTextEditorSelection((e) => {
@@ -325,7 +389,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       void decorations?.refresh(e);
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("agda-lsp.server")) void restart();
+      if (e.affectsConfiguration("agda-lsp.server") || e.affectsConfiguration("agda-lsp.agda") || e.affectsConfiguration("agda-lsp.agdaVersion")) void restart();
       if (e.affectsConfiguration("agda-lsp.rewrite")) view?.refreshSoon();
       if (e.affectsConfiguration("workbench.colorTheme") || e.affectsConfiguration("editor.semanticTokenColorCustomizations") || e.affectsConfiguration("editor.tokenColorCustomizations")) void view?.refreshStyles();
       if (e.affectsConfiguration("agda-lsp.decorations")) decorations?.refreshVisible();

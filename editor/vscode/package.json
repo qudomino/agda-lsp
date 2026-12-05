@@ -153,6 +153,23 @@
           },
           "default": {},
           "markdownDescription": "Environment variables for the server, e.g. `{\"Agda_datadir\": \"…\"}` to use the primitive library of another Agda build (`agda --print-agda-data-dir`), so that both share interface files."
+        },
+        "agda-lsp.agda": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "An `agda` executable whose Agda the server should match: the extension starts `agda-lsp-ID` for its version or commit (`agda --version`) and gives it that Agda's data directory, so that both share interface files."
+        },
+        "agda-lsp.agdaVersion": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The Agda version or commit of the server to start (`agda-lsp-ID` next to `agda-lsp.server.path` or in `~/.local/bin`), when `agda-lsp.agda` is not set."
+        },
+        "agda-lsp.sourceDirectory": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The agda-lsp repository, for building a server for an Agda version that has none (`scripts/install.sh --agda ID`)."
         }
       }
     },
@@ -330,6 +347,11 @@
       {
         "command": "agda-lsp.hideIrrelevant",
         "title": "Hide irrelevant arguments",
+        "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.chooseAgda",
+        "title": "Choose Agda version",
         "category": "Agda"
       }
     ],
@@ -691,7 +713,7 @@
     "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && esbuild src/webview/panel.tsx --tsconfig=tsconfig.webview.json --bundle --format=esm --target=es2022 --minify --outfile=out/webview/panel.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --skip-license",
-    "test": "npm run compile && node test/panel.test.mjs",
+    "test": "npm run compile && node test/panel.test.mjs && node test/versions.test.mjs",
     "test:e2e": "npm run compile && node test/e2e/run.mjs"
   },
   "devDependencies": {

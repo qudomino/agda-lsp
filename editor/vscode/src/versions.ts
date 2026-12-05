@@ -1,0 +1,101 @@
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+export interface Agda {
+  id: string;
+  label: string;
+  dataDir?: string;
+}
+
+export interface Server {
+  command: string;
+  env: Record<string, string>;
+  label: string;
+}
+
+export type Resolution = { kind: "server"; server: Server } | { kind: "missing"; id: string; label: string };
+
+export interface Settings {
+  serverPath: string;
+  agdaVersion: string;
+  agda: string;
+  env: Record<string, string>;
+}
+
+function output(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile(command, args, { timeout: 15000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.toString()))),
+  );
+}
+
+export function idOf(version: string): string {
+  const commit = /-([0-9a-f]{7,})$/.exec(version);
+  return commit ? commit[1].slice(0, 7) : version;
+}
+
+export async function describeAgda(executable: string): Promise<Agda> {
+  const version = /Agda version (\S+)/.exec(await output(executable, ["--version"]))?.[1];
+  if (!version) throw new Error(`${executable} --version does not say which Agda it is`);
+  const dataDir = (await output(executable, ["--print-agda-data-dir"]).catch(() => "")).trim();
+  return { id: idOf(version), label: version, dataDir: dataDir || undefined };
+}
+
+function onPath(command: string): string | undefined {
+  if (path.isAbsolute(command)) return fs.existsSync(command) ? command : undefined;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const candidate = path.join(dir, command);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export function serverDirectories(serverPath: string): string[] {
+  const dirs = [path.join(os.homedir(), ".local", "bin")];
+  const resolved = onPath(serverPath);
+  if (resolved) dirs.unshift(path.dirname(resolved));
+  return [...new Set(dirs)];
+}
+
+export function installedServers(serverPath: string): { id: string; path: string }[] {
+  const found = new Map<string, string>();
+  for (const dir of serverDirectories(serverPath)) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const m = /^agda-lsp-(.+)$/.exec(entry);
+      if (m && !found.has(m[1])) found.set(m[1], path.join(dir, entry));
+    }
+  }
+  return [...found].map(([id, p]) => ({ id, path: p })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function serverFor(serverPath: string, id: string): string | undefined {
+  return installedServers(serverPath).find((s) => s.id === id)?.path;
+}
+
+export async function resolve(settings: Settings): Promise<Resolution> {
+  const env = { ...settings.env };
+  if (settings.agda) {
+    const agda = await describeAgda(settings.agda);
+    const command = serverFor(settings.serverPath, agda.id);
+    if (!command) return { kind: "missing", id: agda.id, label: agda.label };
+    if (agda.dataDir && !env.Agda_datadir) env.Agda_datadir = agda.dataDir;
+    return { kind: "server", server: { command, env, label: agda.label } };
+  }
+  if (settings.agdaVersion) {
+    const command = serverFor(settings.serverPath, settings.agdaVersion);
+    if (!command) return { kind: "missing", id: settings.agdaVersion, label: settings.agdaVersion };
+    return { kind: "server", server: { command, env, label: settings.agdaVersion } };
+  }
+  const command = onPath(settings.serverPath) ?? settings.serverPath;
+  const label = await output(command, ["--agda", "--version"])
+    .then((o) => /Agda version (\S+)/.exec(o)?.[1] ?? "")
+    .catch(() => "");
+  return { kind: "server", server: { command, env, label } };
+}

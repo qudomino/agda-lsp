@@ -4,3 +4,6 @@ _build/
 node_modules/
 editor/vscode/out/
 .vscode-test/
+dist-*/
+cabal.project.*
+!cabal.project.local

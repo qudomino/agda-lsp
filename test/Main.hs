@@ -303,6 +303,16 @@ tests root =
         _ <- recheck
         after <- documentContents doc
         liftIO $ assertBool (T.unpack after) ("plus-zero m = m + zero" `T.isInfixOf` after)
+    , testCase "displays carry Agda's highlighted rendering with definition sites" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        out <- run doc (positionOf "{! m + zero !}" text) "goalTypeContext" []
+        let segs = out ^.. key "responses" . values . key "rendered" . key "segments" . values
+            typed = [s | s <- segs, s ^? key "text" . _String == Just "ℕ"]
+        liftIO do
+          assertBool (rendered out) (not (null typed))
+          assertBool (show typed) (all (\s -> s ^? key "type" . _String == Just "type") typed)
+          assertBool (show typed) (all (\s -> maybe False ("Nat.agda" `T.isSuffixOf`) (s ^? key "definition" . key "file" . _String)) typed)
     , testCase "goal display commands: goal type, context, with inferred and checked type, module contents" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

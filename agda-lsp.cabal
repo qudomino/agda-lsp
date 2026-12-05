@@ -23,7 +23,9 @@ library
   hs-source-dirs:   src
   exposed-modules:
     AgdaLsp.Agda.Session
+    AgdaLsp.Aspect
     AgdaLsp.Commands
+    AgdaLsp.Render
     AgdaLsp.Server
     AgdaLsp.Snapshot
     AgdaLsp.Text

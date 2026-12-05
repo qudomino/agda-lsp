@@ -12,6 +12,8 @@ import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad (InteractionPoint (..), lookupInteractionPoint)
 import AgdaLsp.Agda.Session
+import AgdaLsp.Aspect qualified
+import AgdaLsp.Render (displayDoc, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -23,9 +25,11 @@ import Control.Exception (SomeAsyncException, SomeException, displayException, f
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Except (catchError)
 import Control.Monad.State (lift)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
+import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
@@ -281,7 +285,19 @@ checkText session file version text previous = inDocument session file do
       pure (snap, J.Null)
 
 encodeDisplayed :: [Response] -> CommandM [J.Value]
-encodeDisplayed rs = lift (mapM encodeTCM (filter displayed rs))
+encodeDisplayed rs = lift do
+  modules <- moduleFiles
+  forM (filter displayed rs) \r -> do
+    v <- encodeTCM r
+    case (r, v) of
+      (Resp_DisplayInfo info, J.Object o) -> do
+        rendered <- (Just <$> displayDoc info) `catchError` \_ -> pure Nothing
+        case rendered of
+          Just (title, doc) -> do
+            kinds <- siteKinds [doc]
+            pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= segmentsJSON modules kinds doc]) o))
+          Nothing -> pure v
+      _ -> pure v
   where
     displayed = \case
       Resp_DisplayInfo {} -> True
@@ -471,39 +487,9 @@ semanticTokens ti toks = either (const (SemanticTokens Nothing [])) id (makeSema
        in if l1 == l2
             then [(l1, c1, c2 - c1)]
             else (l1, c1, width l1 - c1) : [(l, 0, width l) | l <- [l1 + 1 .. l2 - 1]] <> [(l2, 0, c2)]
-    agdaModifiers t = case tokAspect t of
-      Just (Asp.Name (Just Asp.Postulate) _) -> ["postulate"]
-      Just (Asp.Name (Just Asp.Primitive) _) -> ["primitive"]
-      Just Asp.PrimitiveType -> ["primitive"]
-      Just (Asp.Name (Just (Asp.Constructor Asp.CoInductive)) _) -> ["coinductive"]
-      _ -> []
-    isBuiltin t = case tokAspect t of
-      Just Asp.PrimitiveType -> True
-      Just (Asp.Name (Just Asp.Primitive) _) -> True
-      _ -> False
-    tokenType t = case tokAspect t of
-      Just Asp.Comment -> Just SemanticTokenTypes_Comment
-      Just Asp.Keyword -> Just SemanticTokenTypes_Keyword
-      Just Asp.String -> Just SemanticTokenTypes_String
-      Just Asp.Number -> Just SemanticTokenTypes_Number
-      Just Asp.Symbol -> Just SemanticTokenTypes_Operator
-      Just Asp.PrimitiveType -> Just SemanticTokenTypes_Type
-      Just Asp.Pragma -> Just SemanticTokenTypes_Decorator
-      Just Asp.Hole -> Just SemanticTokenTypes_Macro
-      Just (Asp.Name (Just k) _) -> Just case k of
-        Asp.Bound -> SemanticTokenTypes_Variable
-        Asp.Generalizable -> SemanticTokenTypes_TypeParameter
-        Asp.Constructor _ -> SemanticTokenTypes_EnumMember
-        Asp.Datatype -> SemanticTokenTypes_Type
-        Asp.Field -> SemanticTokenTypes_Property
-        Asp.Function -> SemanticTokenTypes_Function
-        Asp.Module -> SemanticTokenTypes_Namespace
-        Asp.Postulate -> SemanticTokenTypes_Function
-        Asp.Primitive -> SemanticTokenTypes_Function
-        Asp.Record -> SemanticTokenTypes_Struct
-        Asp.Argument -> SemanticTokenTypes_Parameter
-        Asp.Macro -> SemanticTokenTypes_Macro
-      _ -> Nothing
+    agdaModifiers = AgdaLsp.Aspect.agdaModifiers . tokAspect
+    isBuiltin = AgdaLsp.Aspect.isBuiltin . tokAspect
+    tokenType = AgdaLsp.Aspect.tokenType . tokAspect
 
 decorations :: Snapshot -> [J.Value]
 decorations s =

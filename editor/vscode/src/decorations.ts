@@ -29,7 +29,7 @@ const styles: Record<string, vscode.DecorationRenderOptions> = {
 
 export class Decorations implements vscode.Disposable {
   private readonly types = new Map<string, vscode.TextEditorDecorationType>();
-  private generation = 0;
+  private readonly generations = new WeakMap<vscode.TextEditor, number>();
 
   constructor(private readonly client: () => LanguageClient | undefined) {
     for (const [kind, style] of Object.entries(styles)) this.types.set(kind, vscode.window.createTextEditorDecorationType(style));
@@ -38,14 +38,15 @@ export class Decorations implements vscode.Disposable {
   async refresh(editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): Promise<void> {
     const c = this.client();
     if (!editor || !isAgda(editor.document) || !c?.isRunning()) return;
-    const generation = ++this.generation;
+    const generation = (this.generations.get(editor) ?? 0) + 1;
+    this.generations.set(editor, generation);
     let found: Decoration[];
     try {
       found = await c.sendRequest<Decoration[]>("agda/decorations", { textDocument: { uri: c.code2ProtocolConverter.asUri(editor.document.uri) } });
     } catch {
       return;
     }
-    if (generation !== this.generation) return;
+    if (generation !== this.generations.get(editor)) return;
     const byKind = new Map<string, vscode.Range[]>();
     for (const d of found) {
       const ranges = byKind.get(d.kind) ?? [];

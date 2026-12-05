@@ -21,7 +21,8 @@ post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "
 await new Promise((r) => setTimeout(r, 200));
 const body = document.body;
 const names = body.querySelectorAll(".name");
-assert.ok(body.textContent.includes("Goal:") && body.textContent.includes("Context"), "the goal is shown");
+assert.ok(body.textContent.includes("ℕ") && body.textContent.includes("Context"), "the goal is shown");
+assert.ok(!body.textContent.includes("Goal:"), "without Agda's label, which the heading replaces");
 const cells = [...body.querySelectorAll(".table > .cell")].map((c) => c.textContent);
 assert.deepEqual(cells, ["m̄", ": ℕ", "long-name", ": Set"], "the context is a table of names and types");
 assert.equal(names.length, 2, "names are links");
@@ -69,7 +70,7 @@ assert.equal((body.textContent.match(/Unknown warning flag/g) ?? []).length, 1, 
 post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Goal type and context", goal: 0, edited: false, rewrite: "Normalised", responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" asked for")] } }] } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(body.textContent.includes("asked for") && !body.textContent.includes("automatic"), "the goal command's answer replaces the goal view");
-assert.equal((body.textContent.match(/Goal:/g) ?? []).length, 1, "and is not shown a second time");
+assert.equal((body.textContent.match(/asked for/g) ?? []).length, 1, "and is not shown a second time");
 assert.equal(goalMode(), "normalised", "with the normalisation it was asked for");
 post(twoGoals(1));
 await new Promise((r) => setTimeout(r, 200));

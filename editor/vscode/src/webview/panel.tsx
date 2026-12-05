@@ -260,6 +260,14 @@ function Response({ response, styles, dispatch }: { response: AgdaResponse; styl
   return <pre>{JSON.stringify(response.info ?? response)}</pre>;
 }
 
+function withoutGoalLabel(response: AgdaResponse): AgdaResponse {
+  const segments = response.rendered?.segments;
+  if (!segments || segments[0]?.role !== "label" || segments[0].text !== "Goal:") return response;
+  const [, next, ...rest] = segments;
+  const trimmed = next && !next.role && !next.table ? [{ ...next, text: next.text.trimStart() }].filter((s) => s.text) : next ? [next] : [];
+  return { ...response, rendered: { ...response.rendered!, segments: [...trimmed, ...rest] } };
+}
+
 function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<State["view"]>; display?: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
   const { goals, goal } = view;
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
@@ -267,7 +275,7 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
   if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
   const asked = goalDisplay(display);
   const shown = asked && asked.goal === goal.goal ? asked : goal;
-  const responses = shown.responses ?? [];
+  const responses = (shown.responses ?? []).map(withoutGoalLabel);
   return (
     <>
       <h3>

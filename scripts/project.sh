@@ -20,10 +20,14 @@ if [ ! -f "$project" ]; then
     echo "no commit $agda in github.com/agda/agda" >&2
     exit 2
   fi
+  source="${XDG_CACHE_HOME:-$HOME/.cache}/agda-lsp/agda-$name"
+  if [ ! -d "$source/.git" ]; then
+    git init -q "$source"
+    git -C "$source" fetch -q --depth 1 https://github.com/agda/agda "$commit"
+    git -C "$source" checkout -q FETCH_HEAD
+  fi
   {
-    sed '/^package Agda$/,$d' cabal.project
-    printf '\nsource-repository-package\n  type: git\n  location: https://github.com/agda/agda\n  tag: %s\n\n' "$commit"
-    sed -n '/^package Agda$/,$p' cabal.project
+    sed "s|^packages: \(.*\)$|packages: \1 $source|" cabal.project
     if [ -f "compat/agda-$name.project" ]; then cat "compat/agda-$name.project"; fi
   } > "$project"
 fi

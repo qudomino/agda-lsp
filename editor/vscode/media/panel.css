@@ -22,3 +22,5 @@ li.current { background: var(--vscode-list-inactiveSelectionBackground); }
 button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; padding: 2px 8px; border-radius: 2px; cursor: pointer; font-size: 0.9em; }
 button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .tooltip { position: fixed; z-index: 10; max-width: 90%; padding: 4px 8px; background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground); border: 1px solid var(--vscode-editorHoverWidget-border); font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; pointer-events: none; }
+.table { display: grid; grid-template-columns: fit-content(40%) 1fr; column-gap: 1ch; }
+.cell { min-width: 0; }

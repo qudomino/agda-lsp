@@ -11,11 +11,13 @@ const post = (data) => window.dispatchEvent(new window.MessageEvent("message", {
 await new Promise((r) => setTimeout(r, 200));
 const seg = (text, extra = {}) => ({ text, ...extra });
 post({ kind: "styles", styles: { type: { colour: "#91d68b" } } });
-post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "Demo.agda", goal: { goal: 0, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } }), seg("\n"), seg("Context", { role: "heading" }), seg("\nm : "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } })] } }] }, goals: { goals: [{ id: 0, range: { start: { line: 3, character: 2 }, end: { line: 3, character: 7 } }, type: "ℕ" }], current: 0, loaded: true, checking: false, diagnostics: [] } });
+post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "Demo.agda", goal: { goal: 0, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } }), seg("\n"), seg("Context", { role: "heading" }), seg("", { table: [[[seg("m̄")], [seg(": "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } })]], [[seg("long-name")], [seg(": Set")]]] })] } }] }, goals: { goals: [{ id: 0, range: { start: { line: 3, character: 2 }, end: { line: 3, character: 7 } }, type: "ℕ" }], current: 0, loaded: true, checking: false, diagnostics: [] } });
 await new Promise((r) => setTimeout(r, 200));
 const body = document.body;
 const names = body.querySelectorAll(".name");
-assert.ok(body.textContent.includes("Goal:") && body.textContent.includes("Context") && body.textContent.includes("m : ℕ"), "the goal and its context are shown");
+assert.ok(body.textContent.includes("Goal:") && body.textContent.includes("Context"), "the goal is shown");
+const cells = [...body.querySelectorAll(".table > .cell")].map((c) => c.textContent);
+assert.deepEqual(cells, ["m̄", ": ℕ", "long-name", ": Set"], "the context is a table of names and types");
 assert.equal(names.length, 2, "names are links");
 assert.match(names[0].getAttribute("style") ?? "", /#91d68b/, "names take the theme's colour");
 names[0].dispatchEvent(new window.MouseEvent("mouseenter"));

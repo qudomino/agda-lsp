@@ -22,6 +22,7 @@ interface Segment {
   type?: string;
   modifiers?: string[];
   role?: "heading" | "label";
+  table?: Segment[][][];
   definition?: Definition;
 }
 
@@ -163,6 +164,20 @@ function Segments({ segments, styles, dispatch }: { segments: Segment[]; styles:
           return (
             <span key={i} class="heading">
               {segment.text}
+            </span>
+          );
+        }
+        if (segment.table) {
+          afterHeading = false;
+          return (
+            <span key={i} class="table">
+              {segment.table.flatMap((cells, row) =>
+                cells.map((cell, column) => (
+                  <span key={`${row}:${column}`} class="cell">
+                    <Segments segments={cell} styles={styles} dispatch={dispatch} />
+                  </span>
+                )),
+              )}
             </span>
           );
         }

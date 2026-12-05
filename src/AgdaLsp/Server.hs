@@ -16,7 +16,7 @@ import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad (InteractionPoint (..), getInteractionPoints, lookupInteractionPoint)
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
-import AgdaLsp.Render (displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
+import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -437,9 +437,12 @@ encodeDisplayed rs = lift do
       (Resp_DisplayInfo info, J.Object o) -> do
         rendered <- (Just <$> displayDoc info) `catchError` \_ -> pure Nothing
         case rendered of
-          Just (title, doc) -> do
-            kinds <- siteKinds [doc]
-            pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= segmentsJSON modules kinds doc]) o))
+          Just (title, blocks) -> do
+            kinds <- siteKinds (blockDocs blocks)
+            let segments = \case
+                  Flow doc -> segmentsJSON modules kinds doc
+                  Table rows -> [J.object ["text" .= ("" :: T.Text), "table" .= [[segmentsJSON modules kinds name, segmentsJSON modules kinds rest] | (name, rest) <- rows]]]
+            pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= concatMap segments blocks]) o))
           Nothing -> pure v
       _ -> pure v
   where

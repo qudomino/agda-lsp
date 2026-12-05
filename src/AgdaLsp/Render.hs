@@ -1,12 +1,16 @@
-module AgdaLsp.Render (displayDoc, segmentsJSON, nameSegments, siteKinds, nameAt) where
+module AgdaLsp.Render (Block (..), blockDocs, displayDoc, segmentsJSON, nameSegments, siteKinds, nameAt) where
 
 import Prelude hiding (null)
 
 import Agda.Interaction.Base (ComputeMode (..))
 import Agda.Interaction.BasicOps qualified as B
-import Agda.Interaction.EmacsTop (explainWhyInScope, prettyGoals, prettyResponseContext, prettyTypeOfMeta)
+import Agda.Interaction.EmacsTop (explainWhyInScope, prettyGoals, prettyTypeOfMeta)
 import AgdaLsp.Agda.Compat (prettyInferredType, prettyInfoError, prettyNormalForm)
-import Agda.Interaction.Response (DisplayInfo, DisplayInfo_boot (..), GoalDisplayInfo_boot (..), GoalTypeAux (..))
+import Agda.Interaction.Response (DisplayInfo, DisplayInfo_boot (..), GoalDisplayInfo_boot (..), GoalTypeAux (..), ResponseContextEntry (..))
+import Agda.Syntax.Common (Arg (..), InteractionId, ModalPolarity (..), getCohesion, getModalPolarity, getQuantity, getRelevance, inverseComposeRelevance, isInstance, isRelevant, modPolarityAnn, moreQuantity)
+import Agda.Syntax.Concrete.Name qualified as C (LensInScope (..), NameInScope (..))
+import Agda.TypeChecking.Errors (verbalize)
+import Agda.Utils.Function (applyWhen)
 import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.Syntax.Common.Pretty
@@ -32,54 +36,60 @@ import Agda.Syntax.Internal (ConHead (..))
 import Agda.Syntax.Position (posPos, rStart, rangeModule)
 import Data.Text qualified as T
 
+data Block = Flow Doc | Table [(Doc, Doc)]
+
+blockDocs :: [Block] -> [Doc]
+blockDocs = concatMap \case
+  Flow d -> [d]
+  Table rows -> concat [[n, d] | (n, d) <- rows]
+
 -- | 'Agda.Interaction.EmacsTop.lispifyDisplayInfo', which that module does
 --   not export, returning the title and the document instead of Emacs Lisp.
-displayDoc :: DisplayInfo -> TCM (T.Text, Doc)
+--   Rows that Agda aligns with spaces are returned as tables instead.
+displayDoc :: DisplayInfo -> TCM (T.Text, [Block])
 displayDoc = \case
   Info_CompilationOk backend ws -> do
     warnings <- prettyTCWarnings' (tcWarnings ws)
     errors <- prettyTCWarnings' (nonFatalErrors ws)
     let msg = hcat ["The module was successfully compiled with backend ", pretty backend, "."]
-    pure ("Compilation result", snd (warningsAndErrors msg warnings errors))
-  Info_Constraints s -> ("Constraints",) <$> TCP.vcat (map TCP.prettyTCM s)
+    flow ("Compilation result", snd (warningsAndErrors msg warnings errors))
+  Info_Constraints s -> flow . ("Constraints",) =<< TCP.vcat (map TCP.prettyTCM s)
   Info_AllGoalsWarnings ms ws -> do
     goals <- prettyGoals ms
     warnings <- prettyTCWarnings' (tcWarnings ws)
     errors <- prettyTCWarnings' (nonFatalErrors ws)
     let (title, body) = warningsAndErrors goals warnings errors
-    pure ("All" <> title, body)
-  Info_Auto s -> pure ("Auto", text s)
-  Info_Error err -> ("Error",) <$> prettyInfoError err
-  Info_Time time -> pure ("Time", timed time)
+    flow ("All" <> title, body)
+  Info_Auto s -> flow ("Auto", text s)
+  Info_Error err -> flow . ("Error",) =<< prettyInfoError err
+  Info_Time time -> flow ("Time", timed time)
   Info_NormalForm state cmode time expr -> do
     doc <- prettyNormalForm state cmode expr
-    pure (if cmode == HeadCompute then "Head normal form" else "Normal form", maybe empty timed time $$ doc)
+    flow (if cmode == HeadCompute then "Head normal form" else "Normal form", maybe empty timed time $$ doc)
   Info_InferredType state time expr -> do
     doc <- prettyInferredType state expr
-    pure ("Inferred type", maybe empty timed time $$ doc)
+    flow ("Inferred type", maybe empty timed time $$ doc)
   Info_ModuleContents modules tel types -> do
-    doc <- localTCState do
-      typeDocs <- addContext tel $ forM types \(x, t) -> do
-        d <- TCP.prettyTCM t
-        pure (prettyShow x, ":" <+> d)
-      pure (vcat ["Modules", nest 2 (vcat (map pretty modules)), "Names", nest 2 (align 10 typeDocs)])
-    pure ("Module contents", doc)
-  Info_SearchAbout hits names -> do
-    hitDocs <- forM hits \(x, t) -> do
+    rows <- localTCState $ addContext tel $ forM types \(x, t) -> do
       d <- TCP.prettyTCM t
-      pure (prettyShow x, ":" <+> d)
-    pure ("Search about", "Definitions about" <+> text (List.intercalate ", " (words names)) $$ nest 2 (align 10 hitDocs))
-  Info_WhyInScope why -> ("Scope info",) <$> explainWhyInScope why
-  Info_Context ii ctx -> ("Context",) <$> localTCState (prettyResponseContext ii False ctx)
-  Info_Intro_NotFound -> pure ("Intro", "No introduction forms found.")
+      pure (pretty x, ":" <+> d)
+    pure ("Module contents", [Flow (vcat ["Modules", nest 2 (vcat (map pretty modules)), "Names"]), Table rows])
+  Info_SearchAbout hits names -> do
+    rows <- forM hits \(x, t) -> do
+      d <- TCP.prettyTCM t
+      pure (pretty x, ":" <+> d)
+    pure ("Search about", [Flow ("Definitions about" <+> text (List.intercalate ", " (words names))), Table rows])
+  Info_WhyInScope why -> flow . ("Scope info",) =<< explainWhyInScope why
+  Info_Context ii ctx -> ("Context",) . pure . Table <$> localTCState (contextRows ii False ctx)
+  Info_Intro_NotFound -> flow ("Intro", "No introduction forms found.")
   Info_Intro_ConstructorUnknown ss ->
-    pure ("Intro", sep ["Don't know which constructor to introduce of", nest 2 (fsep (punctuate comma (orList ss)))])
-  Info_Version -> pure ("Agda version", "Agda version" <+> text versionWithCommitInfo)
+    flow ("Intro", sep ["Don't know which constructor to introduce of", nest 2 (fsep (punctuate comma (orList ss)))])
+  Info_Version -> flow ("Agda version", "Agda version" <+> text versionWithCommitInfo)
   Info_GoalSpecific ii kind -> localTCState $ withInteractionId ii case kind of
-    Goal_HelperFunction helperType -> ("Helper function",) <$> inTopContext (prettyATop helperType)
-    Goal_NormalForm cmode expr -> ("Normal form",) <$> B.showComputed cmode expr
+    Goal_HelperFunction helperType -> flow . ("Helper function",) =<< inTopContext (prettyATop helperType)
+    Goal_NormalForm cmode expr -> flow . ("Normal form",) =<< B.showComputed cmode expr
     Goal_GoalType norm aux ctx bndry constraints -> do
-      ctxDoc <- prettyResponseContext ii True ctx
+      rows <- contextRows ii True ctx
       goalDoc <- prettyTypeOfMeta norm ii
       let boundaryDoc hd b = [heading hd | not (null b)] <> [vcat (map pretty b) | not (null b)]
       auxDoc <- case aux of
@@ -94,19 +104,45 @@ displayDoc = \case
           else (\d -> [heading "Constraints", d]) <$> TCP.vcat (map TCP.prettyTCM constraints)
       pure
         ( "Goal type etc."
-        , vcat $
-            [label "Goal:" <+> goalDoc, vcat (boundaryDoc "Boundary (wanted)" bndry), auxDoc]
-              <> [heading "Context" | not (null ctxDoc)]
-              <> [ctxDoc]
-              <> constraintsDoc
+        , [Flow (vcat ([label "Goal:" <+> goalDoc, vcat (boundaryDoc "Boundary (wanted)" bndry), auxDoc] <> [heading "Context" | not (null rows)]))]
+            <> [Table rows | not (null rows)]
+            <> [Flow (vcat constraintsDoc) | not (null constraintsDoc)]
         )
-    Goal_CurrentGoal norm -> ("Current goal",) <$> prettyTypeOfMeta norm ii
-    Goal_InferredType expr -> ("Inferred type",) <$> prettyATop expr
+    Goal_CurrentGoal norm -> flow . ("Current goal",) =<< prettyTypeOfMeta norm ii
+    Goal_InferredType expr -> flow . ("Inferred type",) =<< prettyATop expr
   where
+    flow (title, doc) = pure (title, [Flow doc])
     orList = \case
       [] -> []
       [x, y] -> [text x <+> "or" <+> text y]
       x : xs -> text x : orList xs
+
+-- | The rows of 'Agda.Interaction.EmacsTop.prettyResponseContext', before
+--   it aligns them with spaces.
+contextRows :: InteractionId -> Bool -> [ResponseContextEntry] -> TCM [(Doc, Doc)]
+contextRows ii rev ctx = withInteractionId ii do
+  modality <- currentModality
+  concat . applyWhen rev reverse <$> forM ctx \(ResponseContextEntry n x (Arg ai expr) letv nis) -> do
+    let ctxName
+          | n == x = prettyShow x
+          | C.isInScope n == C.InScope = prettyShow n ++ " = " ++ prettyShow x
+          | otherwise = prettyShow x
+        cohesion = prettyShow (getCohesion ai)
+        attribute = cohesion ++ if null cohesion then "" else " "
+        polarity = modPolarityAnn (getModalPolarity ai)
+        extras =
+          concat
+            [ ["not in scope" | C.isInScope nis == C.NotInScope]
+            , ["erased" | not (getQuantity ai `moreQuantity` getQuantity modality)]
+            , [text (verbalize r) | let r = getRelevance modality `inverseComposeRelevance` getRelevance ai, not (isRelevant r)]
+            , [text (verbalize polarity) | polarity /= MixedPolarity]
+            , ["instance" | isInstance ai]
+            ]
+    ty <- prettyATop expr
+    value <- traverse prettyATop letv
+    pure $
+      (text (attribute ++ ctxName), ":" <+> ty <+> (if null extras then empty else " " <+> parens (fsep (punctuate comma extras))))
+        : [(text (prettyShow x), "=" <+> v) | v <- maybeToList value]
 
 heading :: String -> Doc
 heading = annotate (empty {Asp.aspect = Just Asp.Markup, Asp.note = "heading"}) . text

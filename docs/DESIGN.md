@@ -174,7 +174,10 @@ A missing server is reported with an offer to build it in a terminal
 - Starts the server for the workspace's Agda (above).
 - Goals panel: a webview in the side bar listing the document's goals, with
   the type and context of the goal under the cursor, a normalise toggle, and
-  click to jump to a goal.
+  click to jump to a goal. Agda aligns a context, and the names of module
+  contents and search results, by padding names with spaces, which assumes
+  every character is one column wide; the server sends these rows as table
+  cells instead, and the panel lays them out as a grid.
 - Commands: all of the above, with the Emacs mode's key chords in Agda files
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an

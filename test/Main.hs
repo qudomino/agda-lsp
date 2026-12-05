@@ -558,6 +558,13 @@ tests root =
           assertBool (rendered out) (not (null typed))
           assertBool (show typed) (all (\s -> s ^? key "type" . _String == Just "type") typed)
           assertBool (show typed) (all (\s -> maybe False ("Nat.agda" `T.isSuffixOf`) (s ^? key "definition" . key "file" . _String)) typed)
+    , testCase "the context of a goal is a table of names and types" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        out <- run doc (positionOf "{! m + zero !}" text) "goalTypeContext" []
+        let rows = out ^.. key "responses" . values . key "rendered" . key "segments" . values . key "table" . values
+            cellText cell = T.concat (cell ^.. values . key "text" . _String)
+        liftIO $ assertEqual (rendered out) [["m", ": ℕ"]] [map cellText (row ^.. values) | row <- rows]
     , testCase "goal display commands: goal type, context, with inferred and checked type, module contents" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

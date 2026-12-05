@@ -4,11 +4,16 @@ import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
 import { Decorations } from "./decorations";
-import { GoalView, Goals } from "./panel";
+import { GoalView, Goals, isAgda } from "./panel";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
 let decorations: Decorations | undefined;
+let state: vscode.Memento | undefined;
+
+function currentRewrite(): Rewrite {
+  return state?.get<Rewrite>("agda-lsp.rewrite") ?? config().get<Rewrite>("rewrite", "Simplified");
+}
 
 const rewrites = ["AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"] as const;
 type Rewrite = (typeof rewrites)[number];
@@ -30,7 +35,26 @@ function serverOptions(): ServerOptions {
 }
 
 const clientOptions: LanguageClientOptions = {
-  documentSelector: [{ scheme: "file", language: "agda" }],
+  documentSelector: [
+    { scheme: "file", language: "agda" },
+    { scheme: "file", language: "lagda-md" },
+  ],
+  middleware: {
+    provideCodeActions: async (document, range, context, token, next) => {
+      const actions = await next(document, range, context, token);
+      return actions?.map((a) => {
+        const command = a instanceof vscode.CodeAction ? a.command : a;
+        const args = command?.arguments?.[0] as { command?: string } | undefined;
+        if (command?.command !== "agda.run" || !args?.command) return a;
+        const local = { title: command.title, command: `agda-lsp.${clientCommand(args.command)}` };
+        if (a instanceof vscode.CodeAction) {
+          a.command = local;
+          return a;
+        }
+        return local;
+      });
+    },
+  },
   synchronize: { configurationSection: "agda-lsp" },
 };
 
@@ -66,7 +90,10 @@ async function start(): Promise<void> {
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
       decorations?.refreshVisible();
     });
-    client.onNotification("agda/display", (p: { uri: string; display: unknown }) => view?.showDisplay(p.display));
+    client.onNotification("agda/display", (p: { uri: string; display: unknown }) => {
+      view?.showDisplay(p.display);
+      copyHelper(p.display);
+    });
     view?.refreshSoon();
     decorations?.refreshVisible();
   } catch (e) {
@@ -89,7 +116,7 @@ async function restart(): Promise<void> {
 
 function agdaEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;
-  return editor?.document.languageId === "agda" ? editor : undefined;
+  return isAgda(editor?.document) ? editor : undefined;
 }
 
 async function goals(editor: vscode.TextEditor): Promise<Goals | undefined> {
@@ -111,7 +138,7 @@ async function run(command: string, args: Args = {}): Promise<void> {
         uri: client.code2ProtocolConverter.asUri(editor.document.uri),
         position: client.code2ProtocolConverter.asPosition(editor.selection.active),
         command,
-        rewrite: args.rewrite ?? config().get<Rewrite>("rewrite", "Simplified"),
+        rewrite: args.rewrite ?? currentRewrite(),
         computeMode: args.computeMode ?? config().get<string>("computeMode", "DefaultCompute"),
         expr: args.expr,
         backend: args.backend ?? config().get<string>("backend", "GHC"),
@@ -192,11 +219,41 @@ async function jumpToGoal(direction: 1 | -1): Promise<void> {
 
 async function setRewrite(): Promise<void> {
   const pick = await vscode.window.showQuickPick([...rewrites], { placeHolder: "Normalisation for goals, contexts and types" });
-  if (pick) await config().update("rewrite", pick, vscode.ConfigurationTarget.Global);
+  if (pick) {
+    await state?.update("agda-lsp.rewrite", pick);
+    view?.refreshSoon();
+  }
+}
+
+function clientCommand(server: string): string {
+  switch (server) {
+    case "autoOne":
+      return "auto";
+    case "solveOne":
+      return "solve";
+    case "refineOrIntro":
+      return "refine";
+    default:
+      return server;
+  }
+}
+
+function copyHelper(display: unknown): void {
+  const d = display as { command?: string; responses?: { rendered?: { segments?: { text: string }[] } }[] };
+  if (d?.command !== "Helper function type") return;
+  const segments = d.responses?.find((r) => r.rendered)?.rendered?.segments;
+  if (!segments) return;
+  void vscode.env.clipboard.writeText(segments.map((x) => x.text).join("").trim());
+  void vscode.window.setStatusBarMessage("Agda: the helper function's type is on the clipboard", 4000);
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  view = new GoalView(() => client);
+  state = context.globalState;
+  view = new GoalView(
+    () => client,
+    () => currentRewrite(),
+    (value) => context.globalState.update("agda-lsp.rewrite", value),
+  );
   decorations = new Decorations(() => client);
   context.subscriptions.push(decorations);
   const register = (name: string, f: (...a: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(`agda-lsp.${name}`, f));
@@ -226,6 +283,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   register("toggleImplicit", () => run("toggleImplicit"));
   register("toggleIrrelevant", () => run("toggleIrrelevant"));
+  register("showImplicit", () => run("showImplicit", { flag: true }));
+  register("hideImplicit", () => run("showImplicit", { flag: false }));
+  register("showIrrelevant", () => run("showIrrelevant", { flag: true }));
+  register("hideIrrelevant", () => run("showIrrelevant", { flag: false }));
   register("version", () => run("version"));
   register("give", goalCommand("give", "Expression to give"));
   register("refine", goalCommand("refineOrIntro"));
@@ -251,6 +312,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidChangeTextEditorSelection((e) => {
       if (e.textEditor === vscode.window.activeTextEditor) view?.refreshSoon();
     }),
+    vscode.window.onDidChangeActiveColorTheme(() => void view?.refreshStyles()),
     vscode.window.onDidChangeActiveTextEditor((e) => {
       view?.refreshSoon();
       void decorations?.refresh(e);
@@ -258,6 +320,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("agda-lsp.server")) void restart();
       if (e.affectsConfiguration("agda-lsp.rewrite")) view?.refreshSoon();
+      if (e.affectsConfiguration("workbench.colorTheme") || e.affectsConfiguration("editor.semanticTokenColorCustomizations") || e.affectsConfiguration("editor.tokenColorCustomizations")) void view?.refreshStyles();
       if (e.affectsConfiguration("agda-lsp.decorations")) decorations?.refreshVisible();
     }),
   );

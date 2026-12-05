@@ -1,0 +1,19 @@
+{
+  "scopeName": "text.agda.markdown",
+  "name": "Literate Agda (Markdown)",
+  "patterns": [
+    {
+      "begin": "^(\\s*)(```)\\s*agda\\s*$",
+      "end": "^\\1(```)\\s*$",
+      "contentName": "source.agda",
+      "patterns": [
+        {
+          "include": "source.agda"
+        }
+      ]
+    },
+    {
+      "include": "text.html.markdown"
+    }
+  ]
+}

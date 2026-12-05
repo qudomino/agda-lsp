@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import { LanguageClient, Range } from "vscode-languageclient/node";
 
+import { isAgda } from "./panel";
+
 interface Decoration {
   kind: string;
   range: Range;
@@ -35,7 +37,7 @@ export class Decorations implements vscode.Disposable {
 
   async refresh(editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): Promise<void> {
     const c = this.client();
-    if (!editor || editor.document.languageId !== "agda" || !c?.isRunning()) return;
+    if (!editor || !isAgda(editor.document) || !c?.isRunning()) return;
     const generation = ++this.generation;
     let found: Decoration[];
     try {

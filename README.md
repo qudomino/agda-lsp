@@ -105,6 +105,18 @@ In Agda files the Emacs mode's chords work (turn them off with
 | `C-c C-x C-a` | abort |
 | `C-c C-x C-r` | restart the server |
 
+vscode-neovim binds `Ctrl+C` to escape, and VS Code may give that binding
+precedence over the chords. Bindings in the user's `keybindings.json` take
+precedence over every extension's, so add the chords there:
+
+```json
+{ "key": "ctrl+c ctrl+space", "command": "agda-lsp.give", "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/" }
+```
+
+On macOS, `Ctrl+Space` selects the previous input source unless that
+shortcut is turned off in System Settings → Keyboard → Keyboard Shortcuts →
+Input Sources.
+
 The normalisation of goals and types is the setting `agda-lsp.rewrite`, also
 chosen in the panel. A key binding can pass another one to a command:
 

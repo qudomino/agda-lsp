@@ -3,6 +3,7 @@ module AgdaLsp.Agda.Session
   , newSession
   , inDocument
   , takeResponses
+  , takeHighlighting
   , forget
   , loadText
   , runInteractionCommand
@@ -16,6 +17,7 @@ import Agda.Interaction.Imports (CheckResult, Source (..), pattern TypeCheck, ty
 import Agda.Interaction.FindFile (rootNameModule)
 import Agda.Interaction.InteractionTop (independent, runInteraction, sortInteractionPoints)
 import Agda.Interaction.Options
+import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.Syntax.Concrete qualified as C
 import Agda.Syntax.Parser (moduleNameParser, moduleParser, parse, parseFile)
@@ -48,19 +50,22 @@ data Session = Session
   , sesFresh :: CommandState
   , sesSaved :: IORef (M.Map FilePath (TCState, CommandState))
   , sesOutput :: IORef [Response]
+  , sesHighlighting :: IORef HighlightingInfo
   }
 
 newSession :: IO Session
 newSession = do
   ref <- Strict.newIORef =<< initStateIO
   out <- newIORef []
+  hl <- newIORef mempty
   queue <- CommandQueue <$> newTChanIO <*> newTVarIO Nothing
   saved <- newIORef M.empty
   lock <- newMVar ()
-  let s = Session lock ref (initCommandState queue) saved out
+  let s = Session lock ref (initCommandState queue) saved out hl
   runTC s do
     setSession lensBackends builtinBackends
     setInteractionOutputCallback \r -> case r of
+      Resp_HighlightingInfo info _ _ _ Nothing -> liftIO (modifyIORef' hl (<> info))
       Resp_HighlightingInfo {} -> pure ()
       Resp_ClearHighlighting {} -> pure ()
       _ -> liftIO (modifyIORef' out (r :))
@@ -74,6 +79,9 @@ runTC s m = unTCM m (sesTC s) environment
 
 takeResponses :: Session -> CommandM [Response]
 takeResponses s = liftIO (reverse <$> atomicModifyIORef' (sesOutput s) ([],))
+
+takeHighlighting :: Session -> CommandM HighlightingInfo
+takeHighlighting s = liftIO (atomicModifyIORef' (sesHighlighting s) (mempty,))
 
 inDocument :: Session -> FilePath -> CommandM a -> IO a
 inDocument s file act = withMVar (sesLock s) \_ -> do
@@ -99,36 +107,38 @@ loadText file text = do
   fp <- liftIO (absolute file)
   modify \st -> st {theCurrentFilePath = Just fp}
   lift resetState
-  attempt fp `catchError` (pure . Left)
-  where
-    attempt fp = do
-      sf <- lift (srcFromPath fp)
-      src <- lift (parseSourceText fp sf text)
-      warnings <- lift (useTC stTCWarnings)
-      opts0 <- gets optionsOnReload
-      backends <- lift (useSession lensBackends)
-      let (z, warns) = runOptM (parseBackendOptions backends [] opts0)
-      lift (mapM_ (warning . OptionWarning) warns)
-      case z of
-        Left err -> lift (typeError (OptionError err))
-        Right (_, opts) -> do
-          opts' <- lift (addTrustedExecutables opts)
-          let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
-              root = projectRoot fp (srcModuleName src)
-          lift (setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts'))
-      lift (modifyTCLens stTCWarnings (Set.union warnings))
-      ok <- lift (typeCheckMain TypeCheck src)
+  opts0 <- gets optionsOnReload
+  checked <- lift ((Right <$> checkText fp opts0 text) `catchError` (pure . Left))
+  case checked of
+    Left err -> pure (Left err)
+    Right (name, ok) -> do
       is <- lift (sortInteractionPoints =<< getInteractionPoints)
       stamp <- liftIO (stampOf (filePath fp))
-      modify \st ->
-        st
-          { theInteractionPoints = is
-          , theCurrentFile = Just (CurrentFile fp (srcModuleName src) [] stamp)
-          }
+      modify \st -> st {theInteractionPoints = is, theCurrentFile = Just (CurrentFile fp name [] stamp)}
       pure (Right ok)
+  where
     stampOf f = do
       exists <- doesFileExist f
       if exists then getModificationTime f else getClockTime
+
+checkText :: AbsolutePath -> CommandLineOptions -> T.Text -> TCM (TopLevelModuleName, CheckResult)
+checkText fp opts0 text = do
+  sf <- srcFromPath fp
+  src <- parseSourceText fp sf text
+  warnings <- useTC stTCWarnings
+  backends <- useSession lensBackends
+  let (z, warns) = runOptM (parseBackendOptions backends [] opts0)
+  mapM_ (warning . OptionWarning) warns
+  case z of
+    Left err -> typeError (OptionError err)
+    Right (_, opts) -> do
+      opts' <- addTrustedExecutables opts
+      let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
+          root = projectRoot fp (srcModuleName src)
+      setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts')
+  modifyTCLens stTCWarnings (Set.union warnings)
+  ok <- typeCheckMain TypeCheck src
+  pure (srcModuleName src, ok)
 
 -- | 'Agda.Interaction.Imports.parseSource', with the text given instead of
 --   read from the file.

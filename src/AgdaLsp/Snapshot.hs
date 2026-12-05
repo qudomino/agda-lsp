@@ -31,7 +31,10 @@ import Agda.TypeChecking.Pretty.Warning (getAllWarnings)
 import Agda.TypeChecking.Warnings (WhichWarnings (..), classifyWarning)
 import Agda.Utils.FileName (filePath)
 import Agda.Utils.Maybe.Strict qualified as Strict
+import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
+import Agda.Utils.FileName (absolute)
+import Control.Monad.IO.Class (liftIO)
 import Agda.Utils.RangeMap (toList)
 import AgdaLsp.Text
 import Control.Monad (forM)
@@ -152,10 +155,12 @@ takeSnapshot file version text result goalTypes = do
         , snapModuleFiles = modules
         }
 
-failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> Maybe Snapshot -> TCM Snapshot
-failedSnapshot file version text err previous = do
+failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> HighlightingInfo -> Maybe Snapshot -> TCM Snapshot
+failedSnapshot file version text err shown previous = do
   modules <- moduleFiles
-  tokens <- highlighting modules <$> useTC stSyntaxInfo
+  fp <- liftIO (absolute file)
+  lexical <- generateTokenInfoFromSource (P.mkRangeFile fp Nothing) (T.unpack text) `catchError` \_ -> pure mempty
+  let tokens = highlighting modules (shown <> lexical)
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
   diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))

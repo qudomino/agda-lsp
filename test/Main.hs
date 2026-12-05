@@ -163,6 +163,24 @@ tests root =
         case toks of
           InL (SemanticTokens _ ds) -> liftIO $ assertBool (show (length ds)) (length ds > 5 * 20)
           InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "a document with a scope error keeps its lexical highlighting" $ session root do
+        liftIO (TIO.writeFile (root </> "Broken2.agda") "module Broken2 where\n\nopen import Nat\n\n-- a comment\nx : ℕ\nx = zero\n\ny : ℕ\ny = nope\n")
+        doc <- createDoc "Broken2.agda" agda "module Broken2 where\n\nopen import Nat\n\n-- a comment\nx : ℕ\nx = zero\n\ny : ℕ\ny = nope\n"
+        _ <- waitForDiagnostics
+        toks <- getSemanticTokens doc
+        case toks of
+          InL (SemanticTokens _ ds) -> liftIO $ assertBool (show (length ds `div` 5) <> " tokens") (length ds `div` 5 >= 9)
+          InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "a document with a type error keeps the highlighting of what was checked" $ session root do
+        liftIO (TIO.writeFile (root </> "Broken3.agda") "module Broken3 where\n\nopen import Nat\n\nx : ℕ\nx = suc zero\n\ny : ℕ\ny = Set\n")
+        doc <- createDoc "Broken3.agda" agda "module Broken3 where\n\nopen import Nat\n\nx : ℕ\nx = suc zero\n\ny : ℕ\ny = Set\n"
+        _ <- waitForDiagnostics
+        toks <- getSemanticTokens doc
+        case toks of
+          InL (SemanticTokens _ ds) -> liftIO do
+            let types = [t | (i, t) <- zip [0 :: Int ..] ds, i `mod` 5 == 3]
+            assertBool ("constructors: " <> show types) (10 `elem` types)
+          InR _ -> liftIO (assertFailure "no tokens")
     , testCase "code actions in a hole offer Agda's goal commands" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc
@@ -317,6 +335,7 @@ tests root =
         ds <- settle
         liftIO $ assertEqual "no diagnostics at the end" [] ds
     , testCase "a document with errors reports them, and goal commands are refused" $ session root do
+        liftIO (TIO.writeFile (root </> "Broken.agda") "module Broken where\n\nopen import Nat\n\nx : ℕ\nx = {! !}\n\ny : ℕ\ny = suc\n")
         doc <- createDoc "Broken.agda" agda "module Broken where\n\nopen import Nat\n\nx : ℕ\nx = {! !}\n\ny : ℕ\ny = suc\n"
         diags <- waitForDiagnostics
         text <- documentContents doc

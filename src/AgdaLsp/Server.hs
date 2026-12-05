@@ -241,6 +241,7 @@ check srv nuri = do
 
 checkText :: Session -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
 checkText session file version text previous = inDocument session file do
+  _ <- takeHighlighting session
   r <- loadText file text
   case r of
     Right result -> do
@@ -259,7 +260,8 @@ checkText session file version text previous = inDocument session file do
       snap <- takeSnapshot file version text result goalTypes
       pure (snap, info)
     Left err -> do
-      snap <- lift (failedSnapshot file version text err previous)
+      shown <- takeHighlighting session
+      snap <- lift (failedSnapshot file version text err shown previous)
       pure (snap, J.Null)
 
 encodeDisplayed :: [Response] -> CommandM [J.Value]

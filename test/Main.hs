@@ -10,7 +10,7 @@ import Data.Time (diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
-import Data.Aeson.Lens (key, values, _Bool, _String)
+import Data.Aeson.Lens (key, values, _Bool, _Integer, _String)
 import Data.Char (ord)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
@@ -339,6 +339,33 @@ tests root =
         liftIO do
           assertBool (T.unpack after) ("suc k + n = suc (k + n)" `T.isInfixOf` after)
           assertBool (show (refused ^. L.result)) ("Left" `isPrefixOf` show (refused ^. L.result))
+    , testCase "typing inside a hole moves the goals without checking again" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        let Position l c = positionOf "{! m + zero !}" text
+        before <- goals doc (Position l (c + 3))
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position l (c + 3)) (Position l (c + 3))) Nothing "suc "))]
+        after <- goals doc (Position l (c + 3))
+        let ends v = v ^.. key "goals" . values . key "range" . key "end" . key "character" . _Integer
+        liftIO do
+          assertEqual "same goal" (before ^? key "current") (after ^? key "current")
+          assertBool (show (ends before, ends after)) (map (+ 4) (take 1 (drop 2 (ends before))) == take 1 (drop 2 (ends after)))
+          assertEqual "still loaded" (Just True) (after ^? key "loaded" . _Bool)
+    , testCase "an error elsewhere keeps the goals, and goal commands work" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        let end = Position (fromIntegral (length (T.lines text))) 0
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range end end) Nothing "\nbroken : ℕ\nbroken = nope\n"))]
+        _ <- waitForDiagnostics
+        broken <- documentContents doc
+        g <- goals doc (positionOf "{! m + zero !}" broken)
+        _ <- run doc (positionOf "{! m + zero !}" broken) "give" []
+        _ <- waitForDiagnostics
+        after <- documentContents doc
+        liftIO do
+          assertEqual "not loaded" (Just False) (g ^? key "loaded" . _Bool)
+          assertBool (show g) (length (g ^.. key "goals" . values) >= 3)
+          assertBool (T.unpack after) ("plus-zero m = m + zero" `T.isInfixOf` after)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

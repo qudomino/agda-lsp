@@ -69,6 +69,7 @@ data Server = Server
   , srvCommand :: MVar (Maybe (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
+  , srvGood :: TVar (M.Map NormalizedUri Snapshot)
   }
 
 type Lsp = LspM Config
@@ -76,7 +77,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -108,7 +109,7 @@ handlers srv =
     , notificationHandler SMethod_WorkspaceDidChangeConfiguration \_ -> pure ()
     , notificationHandler SMethod_SetTrace \_ -> pure ()
     , notificationHandler SMethod_TextDocumentDidOpen \msg -> schedule srv True (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
-    , notificationHandler SMethod_TextDocumentDidChange \msg -> schedule srv False (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidChange \msg -> changed srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
     , notificationHandler SMethod_TextDocumentDidSave \msg -> rescheduleImporters srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
     , notificationHandler SMethod_TextDocumentDidClose \msg -> closed srv (msg ^. L.params . L.textDocument . L.uri)
     , requestHandler SMethod_TextDocumentHover \req respond -> do
@@ -180,7 +181,7 @@ handlers srv =
         fromSnapshot srv uri \found ->
           respond . Right . InL $ case found of
             Just s
-              | snapLoaded s
+              | (snapLoaded s || snapLastGood s)
               , Just _ <- goalAt s (positionToOffset (snapText s) start) ->
                   [ InR (codeAction uri start c)
                   | c <- commands
@@ -300,6 +301,24 @@ schedule srv now nuri = do
       modifyMVar_ (srvChecks srv) (pure . M.update (\b -> if a == b then Nothing else Just b) nuri)
     pure (M.insert nuri a checks)
 
+changed :: Server -> NormalizedUri -> Lsp ()
+changed srv nuri = do
+  vf <- getVirtualFile nuri
+  forM_ vf \f -> liftIO . atomically . modifyTVar' (srvGood srv) . flip M.adjust nuri $ \g ->
+    let (move, _) = remapping (indexedText (snapText g)) (virtualFileText f)
+     in remapSnapshot move (virtualFileVersion f) (virtualFileText f) g
+  snaps <- liftIO (readTVarIO (srvSnapshots srv))
+  pending <- liftIO (M.member nuri <$> readMVar (srvChecks srv))
+  case (vf, M.lookup nuri snaps) of
+    (Just f, Just s)
+      | not pending
+      , snapLoaded s
+      , Just s' <- editInsideGoal (virtualFileVersion f) (virtualFileText f) s -> do
+          liftIO (atomically (modifyTVar' (srvSnapshots srv) (M.insert nuri s')))
+          publish (fromNormalizedUri nuri) (Just (snapVersion s')) (map (diagnostic s') (snapDiagnostics s'))
+          refreshTokens
+    _ -> schedule srv False nuri
+
 rescheduleImporters :: Server -> NormalizedUri -> Lsp ()
 rescheduleImporters srv nuri = do
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
@@ -316,6 +335,7 @@ closed srv uri = do
       modifyTVar' (srvSnapshots srv) (M.delete nuri)
       modifyTVar' (srvGoalInfo srv) (M.delete nuri)
       modifyTVar' (srvSettled srv) (S.delete nuri)
+      modifyTVar' (srvGood srv) (M.delete nuri)
     mapM_ (forget (srvSession srv)) (uriToFilePath uri)
   publish uri Nothing []
 
@@ -334,9 +354,16 @@ check srv nuri = do
       Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
       Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
+    good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
     case result of
       Left e -> publish uri (Just version) [internalError e]
-      Right (snap, info) -> do
+      Right (checked, info) -> do
+        let snap = case good of
+              Just g | not (snapLoaded checked) ->
+                let (move, _) = remapping (indexedText (snapText g)) text
+                 in checked {snapGoals = snapGoals (remapSnapshot move version text g), snapLastGood = True}
+              _ -> checked
+        when (snapLoaded snap) (liftIO (atomically (modifyTVar' (srvGood srv) (M.insert nuri snap))))
         liftIO $ atomically do
           modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
           modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
@@ -728,7 +755,7 @@ decorations s =
   where
     ti = snapText s
     holes
-      | snapLoaded s = [(goalFrom g, goalTo g) | g <- snapGoals s]
+      | (snapLoaded s || snapLastGood s) = [(goalFrom g, goalTo g) | g <- snapGoals s]
       | otherwise = [(tokFrom t, tokTo t) | t <- IM.elems (snapTokens s), tokAspect t == Just Asp.Hole]
 
 runParams :: J.Value -> J.Parser (Uri, Maybe Position, Request)
@@ -778,7 +805,7 @@ runCommand srv uri pos r = do
         Nothing -> failure "this document is not open"
         Just s
           | reqCommand r == "load" -> display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s])
-          | not (snapLoaded s) -> failure "the document has errors: Agda's commands work once it checks"
+          | not (snapLoaded s || snapLastGood s) -> failure "the document has errors and has not been checked successfully yet"
           | otherwise -> do
               let ti = snapText s
                   goal = pos >>= goalAt s . positionToOffset ti
@@ -789,7 +816,8 @@ runCommand srv uri pos r = do
                 then failure "there is no goal here: put the cursor in a hole ({! !} or ?)"
                 else do
                   let inDirectory = if reqCommand r == "compile" then withCurrentDirectory (takeDirectory file) else id
-                  outcome <- liftIO . runInBackground srv . inDirectory . inDocument (srvSession srv) file $ do
+                  let inState = if snapLoaded s then inDocument else inLastGoodState
+                  outcome <- liftIO . runInBackground srv . inDirectory . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     range <- case goal of
                       Just g -> lift (Just . ipRange <$> lookupInteractionPoint (InteractionId (goalId g)))
@@ -891,9 +919,9 @@ goalDetails srv uri pos rw = do
   snap <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
   case (snap, uriToFilePath uri) of
     (Just s, Just file)
-      | snapLoaded s
+      | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
-          outcome <- liftIO . try . inDocument (srvSession srv) file $ do
+          outcome <- liftIO . try . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
             _ <- takeResponses (srvSession srv)
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)

@@ -15,6 +15,8 @@ module AgdaLsp.Snapshot
   , tokenAt
   , goalAt
   , boundType
+  , remapSnapshot
+  , editInsideGoal
   , goalContext
   ) where
 
@@ -126,12 +128,50 @@ data Snapshot = Snapshot
   , snapImports :: Set.Set FilePath
   , snapClauses :: [(Int, Int, [(T.Text, T.Text)])]
   , snapModuleParams :: [(T.Text, T.Text)]
+  , snapLastGood :: Bool
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
 tokenAt s off = case IM.lookupLE off (snapTokens s) of
   Just (_, t) | off < tokTo t -> Just t
   _ -> Nothing
+
+remapSnapshot :: (Int -> Maybe Int) -> Int32 -> T.Text -> Snapshot -> Snapshot
+remapSnapshot move version text s =
+  s
+    { snapVersion = version
+    , snapText = indexText text
+    , snapTokens = IM.fromList [(tokFrom t', t') | t <- IM.elems (snapTokens s), Just t' <- [token t]]
+    , snapNames = M.fromList [(site d, n) | (d, n) <- M.toList (snapNames s)]
+    , snapGoals = [g {goalFrom = a, goalTo = b} | g <- snapGoals s, Just a <- [move (goalFrom g)], Just b <- [move (goalTo g)]]
+    , snapDiagnostics = [d {diagRange = r} | d <- snapDiagnostics s, Just r <- [traverse both (diagRange d)]]
+    , snapSymbols = mapMaybe symbol (snapSymbols s)
+    , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just a <- [move f], Just b <- [move t]]
+    }
+  where
+    here d = dsFile d == Just (snapFile s)
+    site d = if here d then maybe d (\p -> d {dsPos = p}) (move (dsPos d)) else d
+    both (a, b) = (,) <$> move a <*> move b
+    token t = do
+      (a, b) <- both (tokFrom t, tokTo t)
+      Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
+    symbol sym = do
+      (a, b) <- both (symFrom sym, symTo sym)
+      Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
+
+editInsideGoal :: Int32 -> T.Text -> Snapshot -> Maybe Snapshot
+editInsideGoal version text s = do
+  let (move, (from, to)) = remapping (indexedText (snapText s)) text
+  g <- case [g | g <- snapGoals s, goalFrom g + 2 <= from, to <= goalTo g - 2] of
+    g : _ -> Just g
+    [] -> Nothing
+  a <- move (goalFrom g)
+  b <- move (goalTo g)
+  let hole = T.take (b - a) (T.drop (a - 1) text)
+      inner = T.drop 2 (T.dropEnd 2 hole)
+  if "{!" `T.isPrefixOf` hole && "!}" `T.isSuffixOf` hole && not ("{!" `T.isInfixOf` inner) && not ("!}" `T.isInfixOf` inner)
+    then Just (remapSnapshot move version text s)
+    else Nothing
 
 boundType :: Snapshot -> Token -> Maybe T.Text
 boundType s t =
@@ -219,6 +259,7 @@ takeSnapshot file version text result goalTypes = do
         , snapImports = imports
         , snapClauses = clauses
         , snapModuleParams = moduleParams
+        , snapLastGood = False
         }
 
 clauseVariables :: FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)])]
@@ -325,6 +366,7 @@ failedSnapshot file version text err shown previous = do
       , snapImports = maybe Set.empty snapImports previous
       , snapClauses = []
       , snapModuleParams = maybe [] snapModuleParams previous
+      , snapLastGood = False
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)

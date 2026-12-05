@@ -12,6 +12,7 @@ module AgdaLsp.Text
   , lineText
   , lineCount
   , utf16Length
+  , remapping
   ) where
 
 import Data.Char (ord)
@@ -73,3 +74,16 @@ rangeOfOffsets ti from to = Range (offsetToPosition ti from) (offsetToPosition t
 
 sliceOffsets :: TextIndex -> Int -> Int -> T.Text
 sliceOffsets ti from to = T.take (to - from) (T.drop (from - 1) (tiText ti))
+
+remapping :: T.Text -> T.Text -> (Int -> Maybe Int, (Int, Int))
+remapping old new =
+  let common a b = length (takeWhile id (zipWith (==) (T.unpack a) (T.unpack b)))
+      p = common old new
+      q = minimum [T.length old - p, T.length new - p, common (T.reverse old) (T.reverse new)]
+      oldEnd = T.length old - q
+      delta = T.length new - T.length old
+      move off
+        | off <= p + 1 = Just off
+        | off > oldEnd = Just (off + delta)
+        | otherwise = Nothing
+   in (move, (p + 1, oldEnd + 1))

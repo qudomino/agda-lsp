@@ -2,6 +2,7 @@ module AgdaLsp.Agda.Session
   ( Session
   , newSession
   , inDocument
+  , inLastGoodState
   , takeResponses
   , takeHighlighting
   , peekHighlighting
@@ -43,6 +44,7 @@ import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets, lift, modify, runStateT)
 import Data.IORef
+import Data.Maybe (isJust)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -54,6 +56,7 @@ data Session = Session
   , sesTC :: Strict.IORef TCState
   , sesFresh :: CommandState
   , sesSaved :: IORef (M.Map FilePath (TCState, CommandState))
+  , sesGood :: IORef (M.Map FilePath (TCState, CommandState))
   , sesOutput :: IORef [Response]
   , sesHighlighting :: IORef HighlightingInfo
   }
@@ -65,8 +68,9 @@ newSession = do
   hl <- newIORef mempty
   queue <- CommandQueue <$> newTChanIO <*> newTVarIO Nothing
   saved <- newIORef M.empty
+  good <- newIORef M.empty
   lock <- newMVar ()
-  let s = Session lock ref (initCommandState queue) saved out hl
+  let s = Session lock ref (initCommandState queue) saved good out hl
   runTC s do
     setSession lensBackends builtinBackends
     setInteractionOutputCallback \r -> case r of
@@ -92,9 +96,15 @@ peekHighlighting :: Session -> IO HighlightingInfo
 peekHighlighting s = readIORef (sesHighlighting s)
 
 inDocument :: Session -> FilePath -> CommandM a -> IO a
-inDocument s file act = withMVar (sesLock s) \_ -> do
+inDocument s = inState s (sesSaved s)
+
+inLastGoodState :: Session -> FilePath -> CommandM a -> IO a
+inLastGoodState s = inState s (sesGood s)
+
+inState :: Session -> IORef (M.Map FilePath (TCState, CommandState)) -> FilePath -> CommandM a -> IO a
+inState s states file act = withMVar (sesLock s) \_ -> do
   before <- Strict.readIORef (sesTC s)
-  saved <- M.lookup file <$> readIORef (sesSaved s)
+  saved <- M.lookup file <$> readIORef states
   start <- case saved of
     Just (st, cs) -> do
       Strict.writeIORef (sesTC s) (set lensPersistentState (before ^. lensPersistentState) st)
@@ -103,11 +113,14 @@ inDocument s file act = withMVar (sesLock s) \_ -> do
   writeIORef (sesOutput s) []
   (a, cs) <- runTC s (runStateT act start) `onException` Strict.writeIORef (sesTC s) before
   after <- Strict.readIORef (sesTC s)
-  modifyIORef' (sesSaved s) (M.insert file (after, cs))
+  modifyIORef' states (M.insert file (after, cs))
+  when (isJust (theCurrentFile cs)) (modifyIORef' (sesGood s) (M.insert file (after, cs)))
   pure a
 
 forget :: Session -> FilePath -> IO ()
-forget s file = withMVar (sesLock s) \_ -> modifyIORef' (sesSaved s) (M.delete file)
+forget s file = withMVar (sesLock s) \_ -> do
+  modifyIORef' (sesSaved s) (M.delete file)
+  modifyIORef' (sesGood s) (M.delete file)
 
 loadText :: [String] -> FilePath -> T.Text -> CommandM (Either TCErr CheckResult)
 loadText args file text = do

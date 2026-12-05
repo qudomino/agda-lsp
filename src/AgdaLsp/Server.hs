@@ -639,6 +639,7 @@ aspectLabel = \case
   Asp.Name Nothing _ -> Just "name"
   Asp.Name (Just k) _ -> Just (nameKindLabel k)
   Asp.Pragma -> Just "pragma"
+  Asp.URL _ -> Just "link"
   Asp.Background -> Nothing
   Asp.Markup -> Nothing
 

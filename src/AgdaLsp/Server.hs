@@ -83,6 +83,7 @@ run = do
             , optCompletionTriggerCharacters = Just ['.']
             , optExecuteCommandCommands = Just ["agda.run"]
             , optServerInfo = Just (ServerInfo "agda-lsp" Nothing)
+            , optSemanticTokensLegend = Just legend
             }
       }
 
@@ -412,8 +413,14 @@ completionItem e = blankItem (entryName e) & L.kind ?~ kind & L.detail ?~ (entry
       "postulate" -> CompletionItemKind_Constant
       _ -> CompletionItemKind_Function
 
+legend :: SemanticTokensLegend
+legend =
+  SemanticTokensLegend
+    (defaultSemanticTokensLegend ^. L.tokenTypes)
+    (defaultSemanticTokensLegend ^. L.tokenModifiers <> ["postulate", "primitive", "coinductive"])
+
 semanticTokens :: Snapshot -> SemanticTokens
-semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens defaultSemanticTokensLegend absolute)
+semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens legend absolute)
   where
     ti = snapText s
     absolute =
@@ -422,7 +429,10 @@ semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTo
         [ SemanticTokenAbsolute l c len ty mods
         | t <- IM.elems (snapTokens s)
         , Just ty <- [tokenType t]
-        , let mods = [SemanticTokenModifiers_Declaration | tokHere t] <> [SemanticTokenModifiers_DefaultLibrary | isBuiltin t]
+        , let mods =
+                [SemanticTokenModifiers_Declaration | tokHere t]
+                  <> [SemanticTokenModifiers_DefaultLibrary | isBuiltin t]
+                  <> map SemanticTokenModifiers_Custom (agdaModifiers t)
         , (l, c, len) <- pieces (tokFrom t) (tokTo t)
         , len > 0
         ]
@@ -433,6 +443,12 @@ semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTo
        in if l1 == l2
             then [(l1, c1, c2 - c1)]
             else (l1, c1, width l1 - c1) : [(l, 0, width l) | l <- [l1 + 1 .. l2 - 1]] <> [(l2, 0, c2)]
+    agdaModifiers t = case tokAspect t of
+      Just (Asp.Name (Just Asp.Postulate) _) -> ["postulate"]
+      Just (Asp.Name (Just Asp.Primitive) _) -> ["primitive"]
+      Just Asp.PrimitiveType -> ["primitive"]
+      Just (Asp.Name (Just (Asp.Constructor Asp.CoInductive)) _) -> ["coinductive"]
+      _ -> []
     isBuiltin t = case tokAspect t of
       Just Asp.PrimitiveType -> True
       Just (Asp.Name (Just Asp.Primitive) _) -> True

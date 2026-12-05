@@ -35,7 +35,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -180,6 +180,14 @@ tests root =
           InL (SemanticTokens _ ds) -> liftIO do
             let types = [t | (i, t) <- zip [0 :: Int ..] ds, i `mod` 5 == 3]
             assertBool ("constructors: " <> show types) (10 `elem` types)
+          InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "postulates are told apart from functions by a token modifier" $ session root do
+        (doc, _) <- openChecked "Problems.agda"
+        toks <- getSemanticTokens doc
+        case toks of
+          InL (SemanticTokens _ ds) -> do
+            let modifiers = [m | (i, m) <- zip [0 :: Int ..] ds, i `mod` 5 == 4]
+            liftIO $ assertBool (show modifiers) (any (\m -> m `div` 1024 `mod` 2 == 1) modifiers)
           InR _ -> liftIO (assertFailure "no tokens")
     , testCase "code actions in a hole offer Agda's goal commands" $ session root do
         (doc, _) <- openChecked "Goals.agda"

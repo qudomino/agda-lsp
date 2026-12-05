@@ -532,7 +532,40 @@
           "name": "Goals"
         }
       ]
-    }
+    },
+    "semanticTokenModifiers": [
+      {
+        "id": "postulate",
+        "description": "A postulate"
+      },
+      {
+        "id": "primitive",
+        "description": "A primitive or a primitive type"
+      },
+      {
+        "id": "coinductive",
+        "description": "A coinductive constructor"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "agda",
+        "scopes": {
+          "function.postulate": [
+            "support.function.postulate.agda"
+          ],
+          "function.primitive": [
+            "support.function.primitive.agda"
+          ],
+          "type.primitive": [
+            "support.type.primitive.agda"
+          ],
+          "enumMember.coinductive": [
+            "constant.other.coinductive.agda"
+          ]
+        }
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",

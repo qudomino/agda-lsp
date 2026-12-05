@@ -125,6 +125,13 @@ tests root =
         liftIO do
           assertEqual "importer" [] importerDiags
           assertBool (show warnDiags) (any ((== Just DiagnosticSeverity_Warning) . (^. L.severity)) warnDiags)
+    , testCase "agda/hover gives the type as coloured segments" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "plus-zero :" text])
+        hover <- either (fail . show) pure (r ^. L.result)
+        let segs = hover ^.. key "parts" . values . key "code" . values
+        liftIO $ assertBool (rendered hover) (any (\s -> s ^? key "text" . _String == Just "ℕ" && s ^? key "type" . _String == Just "type") segs)
     , testCase "hover shows the type and kind of a name from another module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

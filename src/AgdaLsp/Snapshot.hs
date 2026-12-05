@@ -18,6 +18,7 @@ module AgdaLsp.Snapshot
   , remapSnapshot
   , editInsideGoal
   , goalContext
+  , plainly
   ) where
 
 import Agda.Interaction.Base (CommandState (..))
@@ -43,12 +44,16 @@ import Agda.Interaction.Response (ResponseContextEntry (..))
 import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Agda.Syntax.Concrete.Name qualified as C
 import Data.List (sortOn)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Control.Monad.IO.Class (liftIO)
+import Data.Aeson qualified as J
+import Agda.Syntax.Common.Pretty (Doc)
+import AgdaLsp.Render (segmentsJSON, siteKinds)
 import Language.LSP.Protocol.Types (Position (..))
 import Agda.Syntax.Internal (Clause (..), Dom, Type, telToList, unDom)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
-import Control.Monad.IO.Class (liftIO)
 import Agda.Utils.RangeMap (toList)
 import AgdaLsp.Text
 import Control.Monad (forM)
@@ -129,6 +134,7 @@ data Snapshot = Snapshot
   , snapClauses :: [(Int, Int, [(T.Text, T.Text)])]
   , snapModuleParams :: [(T.Text, T.Text)]
   , snapLastGood :: Bool
+  , snapRendered :: M.Map T.Text [J.Value]
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
@@ -222,19 +228,24 @@ takeSnapshot file version text result goalTypes = do
         tokens = highlighting modules (iHighlighting iface)
         own = HMap.toList (iSignature iface ^. sigDefinitions)
         wanted = Set.fromList [d | t <- IM.elems tokens, Just d <- [tokDef t]]
+    recorded <- liftIO (newIORef M.empty)
+    let record doc = do
+          let txt = T.pack (render doc)
+          liftIO (modifyIORef' recorded (M.insert txt doc))
+          pure txt
     (names, symbols, (clauses, moduleParams)) <- localScope do
       setScope inside
       recomputeInverseScope
-      found <- nameInfos modules own wanted
-      renamed <- renamedNames inside [(d, sliceOffsets ti (tokFrom t) (tokTo t)) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found)]
+      found <- nameInfos record modules own wanted
+      renamed <- renamedNames record inside [(d, sliceOffsets ti (tokFrom t) (tokTo t)) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found)]
       syms <- documentSymbols file ti (iModuleName iface) own
-      cls <- clauseVariables file ti tokens own
+      cls <- clauseVariables record file ti tokens own
       params <- fmap concat . forM (M.elems (iSignature iface ^. sigSections)) $ \sec ->
-        telescopeVariables (telToList (_secTelescope sec)) `catchError` \_ -> pure []
+        telescopeVariables record (telToList (_secTelescope sec)) `catchError` \_ -> pure []
       pure (found <> renamed, syms, (cls, params))
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
-      ctx <- goalContext ii
+      ctx <- goalContext record ii
       pure do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
@@ -242,6 +253,8 @@ takeSnapshot file version text result goalTypes = do
     warnings <- getAllWarnings AllWarnings
     diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))
+    docs <- liftIO (readIORef recorded)
+    kinds <- siteKinds (M.elems docs) `catchError` \_ -> pure M.empty
     pure
       Snapshot
         { snapFile = file
@@ -260,17 +273,23 @@ takeSnapshot file version text result goalTypes = do
         , snapClauses = clauses
         , snapModuleParams = moduleParams
         , snapLastGood = False
+        , snapRendered = M.map (segmentsJSON modules kinds) docs
         }
 
-clauseVariables :: FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)])]
-clauseVariables file ti tokens defs =
+type Record = Doc -> TCM T.Text
+
+plainly :: Record
+plainly = pure . T.pack . render
+
+clauseVariables :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)])]
+clauseVariables record file ti tokens defs =
   fmap concat . forM defs $ \(q, d) -> case (theDef d, offsetsIn file (A.nameBindingSite (A.qnameName q))) of
     (Function {funClauses = cls}, Just (site, _)) -> do
       let starts = [lineStart (tokFrom t) | t <- IM.elems tokens, fmap dsPos (tokDef t) == Just site, not (tokHere t), tokFrom t > site, onLeft t]
       if length starts /= length cls
         then pure []
         else forM (zip3 cls starts (map Just (drop 1 starts) <> [Nothing])) \(cl, from, next) -> do
-          vars <- telescopeVariables (telToList (clauseTel cl)) `catchError` \_ -> pure []
+          vars <- telescopeVariables record (telToList (clauseTel cl)) `catchError` \_ -> pure []
           pure (from, maybe (endOfClause from) (subtract 1) next, vars)
     _ -> pure []
   where
@@ -284,27 +303,27 @@ clauseVariables file ti tokens defs =
           body = takeWhile (\l -> T.null (T.strip l) || T.length (T.takeWhile (== ' ') l) > indentation from) (drop 1 rest)
        in from + firstLen + sum (map ((+ 1) . T.length) body)
 
-telescopeVariables :: [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
-telescopeVariables = \case
+telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
+telescopeVariables record = \case
   [] -> pure []
   dom : rest -> do
     let (x, t) = unDom dom
-    ty <- T.pack . render <$> prettyTCM t
-    later <- addContext dom (telescopeVariables rest)
+    ty <- record =<< prettyTCM t
+    later <- addContext dom (telescopeVariables record rest)
     pure ((T.pack x, ty) : later)
 
-goalContext :: InteractionId -> TCM [(T.Text, T.Text)]
-goalContext ii =
+goalContext :: Record -> InteractionId -> TCM [(T.Text, T.Text)]
+goalContext record ii =
   ( do
       entries <- B.getResponseContext Simplified ii
       forM entries \e -> do
         ty <- withInteractionId ii (prettyATop (unArg (respType e)))
-        pure (T.pack (prettyShow (respReifName e)), T.pack (render ty))
+        (T.pack (prettyShow (respReifName e)),) <$> record ty
   )
     `catchError` \_ -> pure []
 
-renamedNames :: ScopeInfo -> [(DefSite, T.Text)] -> TCM (M.Map DefSite NameInfo)
-renamedNames scope unresolved = do
+renamedNames :: Record -> ScopeInfo -> [(DefSite, T.Text)] -> TCM (M.Map DefSite NameInfo)
+renamedNames record scope unresolved = do
   let byText =
         M.fromListWith
           (\_ old -> old)
@@ -318,7 +337,7 @@ renamedNames scope unresolved = do
     Just a ->
       ( do
           d <- getConstInfo (A.anameName a)
-          ty <- T.pack . render <$> prettyTCM (defType d)
+          ty <- record =<< prettyTCM (defType d)
           pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (A.anameName a)))) (T.pack (prettyShow (A.anameName a))) (kindOf (theDef d)) ty Nothing))
       )
         `catchError` \_ -> pure Nothing
@@ -367,6 +386,7 @@ failedSnapshot file version text err shown previous = do
       , snapClauses = []
       , snapModuleParams = maybe [] snapModuleParams previous
       , snapLastGood = False
+      , snapRendered = maybe M.empty snapRendered previous
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)
@@ -454,14 +474,14 @@ highlighting modules info =
       let m = moduleText (Asp.defSiteModule d)
        in DefSite m (M.lookup m modules) (Asp.defSitePos d)
 
-nameInfos :: M.Map T.Text FilePath -> [(A.QName, Definition)] -> Set.Set DefSite -> TCM (M.Map DefSite NameInfo)
-nameInfos modules own wanted = do
+nameInfos :: Record -> M.Map T.Text FilePath -> [(A.QName, Definition)] -> Set.Set DefSite -> TCM (M.Map DefSite NameInfo)
+nameInfos record modules own wanted = do
   current <- useTC (stSignature . sigDefinitions)
   imported <- useTC (stImports . sigDefinitions)
   let candidates = own <> HMap.toList current <> HMap.toList imported
       hits = mapMaybe (\(q, d) -> (,q,d) <$> siteOf q) candidates
   fmap M.fromList . forM hits $ \(site, q, d) -> do
-    ty <- (T.pack . render <$> prettyTCM (defType d)) `catchError` \_ -> pure ""
+    ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure ""
     pure (site, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
   where
     siteOf q = do

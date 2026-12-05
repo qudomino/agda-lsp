@@ -283,6 +283,22 @@ handlers srv =
                 found <- liftIO (try (inDocument (srvSession srv) file (lift (nameAt m off))))
                 respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) found))
               _ -> respond (Right J.Null)
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) \req respond ->
+        case J.parseEither (J.withObject "agda/hover" \o -> (,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..: "position") (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right (uri, pos) -> fromSnapshot srv uri \case
+            Nothing -> respond (Right J.Null)
+            Just s -> do
+              let off = positionToOffset (snapText s) pos
+              case tokenAt s off of
+                Just t
+                  | tokAspect t `elem` [Just (Asp.Name (Just Asp.Bound) False), Just (Asp.Name (Just Asp.Bound) True)]
+                  , Nothing <- boundType s t
+                  , Nothing <- goalAt s off ->
+                      inBackground do
+                        probed <- probeType srv uri s t
+                        respond (Right (richHover s probed off))
+                _ -> respond (Right (richHover s Nothing off))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
         abort srv
         respond (Right J.Null)
@@ -511,11 +527,6 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
-context :: Goal -> T.Text
-context g
-  | null (goalContext' g) = ""
-  | otherwise = "\n\n```agda\n" <> T.intercalate "\n" [x <> " : " <> t | (x, t) <- goalContext' g] <> "\n```"
-
 probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe T.Text)
 probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
   (Just file, Just site) -> do
@@ -539,7 +550,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
                 ip <- lookupInteractionPoint ii
                 pure [ii | Just (from, _) <- [offsetsIn' file (ipRange ip)], from == tokFrom u]
               case hits of
-                ii : _ -> lookup name . reverse <$> goalContext ii
+                ii : _ -> lookup name . reverse <$> goalContext plainly ii
                 [] -> pure Nothing
         let ty = either (\(_ :: SomeException) -> Nothing) id found
         liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert key ty)))
@@ -554,28 +565,56 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
         Strict.Nothing -> Nothing
       if f == file then Just (fromIntegral (P.posPos sp), ()) else Nothing
 
-hoverAt :: Snapshot -> Maybe T.Text -> Int -> Maybe Hover
-hoverAt s probed off = case goalAt s off of
+data Part = Code [(T.Text, Maybe T.Text)] | Prose T.Text
+
+hoverParts :: Snapshot -> Maybe T.Text -> Int -> Maybe (Range, [Part])
+hoverParts s probed off = case goalAt s off of
   Just g ->
     Just
-      ( Hover
-          (InL (MarkupContent MarkupKind_Markdown ("**Goal** ?" <> T.pack (show (goalId g)) <> "\n```agda\n" <> goalType g <> "\n```" <> context g)))
-          (Just (rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)))
+      ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
+      , Prose ("**Goal** ?" <> T.pack (show (goalId g)))
+          : Code [("", Just (goalType g))]
+          : [Code [(x <> " : ", Just ty)] | not (null (goalContext' g)), (x, ty) <- goalContext' g]
       )
   Nothing -> do
     t <- tokenAt s off
-    let range = Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t))
-        noteText = [tokNote t | not (T.null (tokNote t))]
+    let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
+        noteText = [Prose (tokNote t) | not (T.null (tokNote t))]
         nameText = case tokDef t >>= (`M.lookup` snapNames s) of
-          Just n -> ["```agda\n" <> niQualified n <> " : " <> niType n <> "\n```", "*" <> niKind n <> "*"]
+          Just n -> [Code [(niQualified n <> " : ", Just (niType n))], Prose ("*" <> niKind n <> "*")]
           Nothing -> case tokAspect t of
             Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- maybe probed Just (boundType s t) ->
-                  ["```agda\n" <> sliceOffsets (snapText s) (tokFrom t) (tokTo t) <> " : " <> ty <> "\n```", "*bound variable*"]
-            Just (Asp.Name (Just k) _) -> ["*" <> nameKindLabel k <> "*"]
+              | Just ty <- maybe probed Just (boundType s t) -> [Code [(name <> " : ", Just ty)], Prose "*bound variable*"]
+            Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
             _ -> []
         parts = nameText <> noteText
-    if null parts then Nothing else Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" parts))) range)
+    if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
+
+hoverAt :: Snapshot -> Maybe T.Text -> Int -> Maybe Hover
+hoverAt s probed off = do
+  (range, parts) <- hoverParts s probed off
+  let markdown = \case
+        Prose t -> t
+        Code pieces -> "```agda\n" <> T.concat [plain <> fromMaybe "" ty | (plain, ty) <- pieces] <> "\n```"
+  Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
+
+richHover :: Snapshot -> Maybe T.Text -> Int -> J.Value
+richHover s probed off = case hoverParts s probed off of
+  Nothing -> J.Null
+  Just (range, parts) ->
+    J.object
+      [ "range" .= range
+      , "parts"
+          .= [ case part of
+                 Prose t -> J.object ["text" .= t]
+                 Code pieces -> J.object ["code" .= concatMap segments pieces]
+             | part <- parts
+             ]
+      ]
+  where
+    segments (plain, ty) =
+      [J.object ["text" .= plain] | not (T.null plain)]
+        <> maybe [] (\t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)) ty
 
 nameKindLabel :: Asp.NameKind -> T.Text
 nameKindLabel = \case

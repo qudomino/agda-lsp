@@ -66,9 +66,10 @@ exports.run = async function () {
     await waitFor("{! !} for pred", () => goals.getText().includes("pred n = {! !}"));
   });
 
-  await check("hover gives the type of a name", async () => {
+  await check("hover gives the type of a name, coloured", async () => {
     const text = await waitFor("hover", () => hoverText(goals, positionOf(goals, "ℕ → ℕ")));
     assert.match(text, /Set/);
+    assert.match(text, /<span style="color:#[0-9a-fA-F]+;">/);
   });
 
   await check("the panel shows the goal under the cursor with its context", async () => {

@@ -5,6 +5,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { Decorations } from "./decorations";
 import { GoalView, Goals, isAgda } from "./panel";
+import { agdaStyles, Style } from "./themeColours";
 import { installedServers, resolve, Server } from "./versions";
 
 let client: LanguageClient | undefined;
@@ -45,6 +46,58 @@ function settings() {
     agda: config().get<string>("agda", ""),
     env: config().get<Record<string, string>>("server.env", {}),
   };
+}
+
+interface HoverSegment {
+  text: string;
+  type?: string;
+  modifiers?: string[];
+}
+
+interface RichHover {
+  range: { start: { line: number; character: number }; end: { line: number; character: number } };
+  parts: ({ text: string } | { code: HoverSegment[] })[];
+}
+
+let styles: Promise<Record<string, Style>> | undefined;
+
+function hoverStyles(): Promise<Record<string, Style>> {
+  styles ??= agdaStyles().catch(() => ({}));
+  return styles;
+}
+
+const html = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+
+async function richHover(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
+  const c = client;
+  if (!c?.isRunning()) return undefined;
+  const rich = await c
+    .sendRequest<RichHover | null>("agda/hover", { textDocument: { uri: c.code2ProtocolConverter.asUri(document.uri) }, position: c.code2ProtocolConverter.asPosition(position) }, token)
+    .catch(() => null);
+  if (!rich) return undefined;
+  const palette = await hoverStyles();
+  const styleOf = (segment: HoverSegment) =>
+    segment.type ? ((segment.modifiers ?? []).map((m) => palette[`${segment.type}.${m}`]).find((x) => x) ?? palette[segment.type]) : undefined;
+  const markdown = new vscode.MarkdownString();
+  markdown.supportHtml = true;
+  for (const part of rich.parts) {
+    if ("text" in part) {
+      markdown.appendMarkdown(`${part.text}\n\n`);
+      continue;
+    }
+    const code = part.code
+      .map((segment) => {
+        let text = html(segment.text).replace(/\n/g, "<br>");
+        const style = styleOf(segment);
+        if (style?.colour && /^#[0-9a-fA-F]{3,8}$/.test(style.colour)) text = `<span style="color:${style.colour};">${text}</span>`;
+        if (style?.bold) text = `<b>${text}</b>`;
+        if (style?.italic) text = `<i>${text}</i>`;
+        return text;
+      })
+      .join("");
+    markdown.appendMarkdown(`<code>${code}</code>\n\n`);
+  }
+  return new vscode.Hover(markdown, c.protocol2CodeConverter.asRange(rich.range));
 }
 
 async function build(id: string): Promise<void> {
@@ -89,6 +142,10 @@ const clientOptions: LanguageClientOptions = {
     { scheme: "file", language: "lagda-md" },
   ],
   middleware: {
+    provideHover: async (document, position, token, next) => {
+      const rich = await richHover(document, position, token);
+      return rich ?? next(document, position, token);
+    },
     provideCodeActions: async (document, range, context, token, next) => {
       const actions = await next(document, range, context, token);
       return actions?.map((a) => {
@@ -383,7 +440,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     vscode.window.onDidChangeTextEditorSelection((e) => {
       if (e.textEditor === vscode.window.activeTextEditor) view?.refreshSoon();
     }),
-    vscode.window.onDidChangeActiveColorTheme(() => void view?.refreshStyles()),
+    vscode.window.onDidChangeActiveColorTheme(() => {
+      styles = undefined;
+      void view?.refreshStyles();
+    }),
     vscode.window.onDidChangeActiveTextEditor((e) => {
       view?.refreshSoon();
       void decorations?.refresh(e);

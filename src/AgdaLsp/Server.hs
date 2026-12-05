@@ -74,6 +74,7 @@ data Server = Server
   , srvWatching :: TVar Bool
   , srvDeadlines :: TVar (M.Map NormalizedUri UTCTime)
   , srvEdits :: TVar (M.Map NormalizedUri Edits)
+  , srvArgs :: TVar [String]
   }
 
 -- | A document's latest text and version, and the moves of the changes
@@ -85,15 +86,15 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO []
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
       , configSection = "agda-lsp"
       , parseConfig = parseSettings
       , onConfigChange = \new -> do
-          old <- getConfig
-          when (cfgAgdaArgs new /= cfgAgdaArgs old) do
+          old <- liftIO (atomically (swapTVar (srvArgs srv) (cfgAgdaArgs new)))
+          when (cfgAgdaArgs new /= old) do
             open <- liftIO (M.keys <$> readTVarIO (srvSnapshots srv))
             mapM_ (schedule srv True) open
       , doInitialize = \env _ -> pure (Right env)

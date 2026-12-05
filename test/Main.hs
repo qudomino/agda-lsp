@@ -376,6 +376,14 @@ tests root =
         liftIO do
           assertEqual "before" [] before
           assertBool (show after) (any (("d" `T.isInfixOf`) . (^. L.message)) after)
+    , testCase "changing Agda's arguments checks the open documents again" $ session root do
+        liftIO (TIO.writeFile (root </> "Postulated.agda") "module Postulated where\n\npostulate A : Set\n")
+        (_, before) <- openChecked "Postulated.agda"
+        sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["agdaArgs" .= ["--safe" :: T.Text]]]))
+        after <- waitForDiagnostics
+        liftIO do
+          assertEqual "before" [] before
+          assertBool (show after) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) after)
     , testCase "unsaved text leaves the module's interface file as it was" $ session root do
         liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
         (doc, _) <- openChecked "Iface.agda"

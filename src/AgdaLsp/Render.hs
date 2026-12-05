@@ -22,6 +22,7 @@ import Agda.Utils.Null (empty, null)
 import Agda.Utils.Time (CPUTime)
 import Agda.VersionCommit (versionWithCommitInfo)
 import AgdaLsp.Aspect
+import AgdaLsp.SiteIndex (SiteIndex, definitionsAt)
 import Control.Applicative ((<|>))
 import Control.Monad (forM)
 import Data.Aeson ((.=))
@@ -164,39 +165,22 @@ warningsAndErrors g ws es = (T.pack title, body)
       vcat $
         concat [[g], [heading "Errors" | isE && (isG || isW)], es, [heading "Warnings" | isW && (isG || isE)], ws]
 
-siteKinds :: [Doc] -> TCM (M.Map (T.Text, Int) Asp.NameKind)
-siteKinds docs = do
-  current <- useTC (stSignature . sigDefinitions)
-  imported <- useTC (stImports . sigDefinitions)
-  pure . M.fromList $
-    [ (site, nameKindOf (theDef d))
-    | (q, d) <- HMap.toList current <> HMap.toList imported
-    , Just site <- [siteOf q]
-    , S.member site wanted
-    ]
+siteKinds :: SiteIndex -> [Doc] -> TCM (M.Map (T.Text, Int) Asp.NameKind)
+siteKinds index docs = do
+  found <- definitionsAt index wanted
+  pure (M.fromList [(site, nameKindOf (theDef d)) | (site, _, d) <- found])
   where
     wanted = S.fromList [s | doc <- docs, (_, Just a) <- renderTree' (\t -> [(t, Nothing)]) (\a -> map \(t, i) -> (t, i <|> Just a)) (renderToTree doc), Just s <- [defSiteKey a]]
-    siteOf q = do
-      let r = nameBindingSite (qnameName q)
-      st <- rStart r
-      m <- rangeModule r
-      Just (T.pack (prettyShow m), fromIntegral (posPos st))
 
-nameAt :: T.Text -> Int -> TCM (Maybe J.Value)
-nameAt m off = do
-  current <- useTC (stSignature . sigDefinitions)
-  imported <- useTC (stImports . sigDefinitions)
-  case [(q, d) | (q, d) <- HMap.toList current <> HMap.toList imported, siteOf q == Just (m, off)] of
-    (q, d) : _ -> do
+nameAt :: SiteIndex -> T.Text -> Int -> TCM (Maybe J.Value)
+nameAt index m off = do
+  found <- definitionsAt index (S.singleton (m, off))
+  case found of
+    (_, q, d) : _ -> do
       ty <- render <$> inTopContext (TCP.prettyTCM (defType d))
       pure (Just (J.object ["name" .= prettyShow q, "type" .= ty, "kind" .= kindName (nameKindOf (theDef d))]))
     [] -> pure Nothing
   where
-    siteOf q = do
-      let r = nameBindingSite (qnameName q)
-      st <- rStart r
-      md <- rangeModule r
-      Just (T.pack (prettyShow md), fromIntegral (posPos st))
     kindName = \case
       Asp.Datatype -> "data" :: T.Text
       Asp.Record -> "record"

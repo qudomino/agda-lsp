@@ -22,6 +22,7 @@ import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
+import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
 import Control.Concurrent (forkIO, threadDelay)
@@ -80,6 +81,7 @@ data Server = Server
   , srvDeadlines :: TVar (M.Map NormalizedUri UTCTime)
   , srvEdits :: TVar (M.Map NormalizedUri Edits)
   , srvArgs :: TVar [String]
+  , srvSites :: SiteIndex
   }
 
 -- | A document's latest text and version, and the moves of the changes
@@ -91,7 +93,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO []
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -287,7 +289,7 @@ handlers srv =
                 outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
-                  encodeDisplayed =<< takeResponses (srvSession srv)
+                  encodeDisplayed (srvSites srv) =<< takeResponses (srvSession srv)
                 let info = case outcome :: Maybe (Either SomeException [J.Value]) of
                       Just (Right (v : _)) -> Just v
                       _ -> Nothing
@@ -310,7 +312,7 @@ handlers srv =
             case (known, uriToFilePath uri) of
               (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= niType n, "kind" .= niKind n]))
               ([], Just file) -> do
-                found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt m off)))))
+                found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt (srvSites srv) m off)))))
                 respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) (fromMaybe (Right Nothing) found)))
               _ -> respond (Right J.Null)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) \req respond ->
@@ -455,8 +457,8 @@ check srv nuri = do
       let progress fields = runLspT env (sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/progress")) (J.object (["uri" .= uri, "version" .= version] <> fields)))
           report message = runLspT env (update (T.strip message)) >> progress ["message" .= message]
       liftIO $ (`finally` progress ["done" .= True]) $ reportingProgress (srvSession srv) file report case previous of
-        Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
-        Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
+        Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) (srvSites srv) args file version text previous)
+        Just _ -> synchronous (checkText (srvSession srv) (srvSites srv) args file version text previous)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
     good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
     case result of
@@ -487,28 +489,28 @@ check srv nuri = do
     internalError e =
       Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
 
-checkText :: Session -> [String] -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
-checkText session args file version text previous = inDocument session file do
+checkText :: Session -> SiteIndex -> [String] -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
+checkText session sites args file version text previous = inDocument session file do
   _ <- takeHighlighting session
   r <- loadText args file text
   case r of
     Right result -> do
       _ <- takeResponses session
       _ <- runInteractionCommand file (Cmd_metas Simplified)
-      encoded <- encodeDisplayed =<< takeResponses session
+      encoded <- encodeDisplayed sites =<< takeResponses session
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
           goalTypes = goalTypesOf info
-      snap <- takeSnapshot file version text result goalTypes
+      snap <- takeSnapshot sites file version text result goalTypes
       pure (snap, info)
     Left err -> do
       shown <- takeHighlighting session
       snap <- lift (failedSnapshot file version text err shown previous)
       pure (snap, J.Null)
 
-encodeDisplayed :: [Response] -> CommandM [J.Value]
-encodeDisplayed rs = lift do
+encodeDisplayed :: SiteIndex -> [Response] -> CommandM [J.Value]
+encodeDisplayed sites rs = lift do
   modules <- moduleFiles
   forM (filter displayed rs) \r -> do
     v <- encodeTCM r
@@ -517,7 +519,7 @@ encodeDisplayed rs = lift do
         rendered <- (Just <$> displayDoc info) `catchError` \_ -> pure Nothing
         case rendered of
           Just (title, blocks) -> do
-            kinds <- siteKinds (blockDocs blocks)
+            kinds <- siteKinds sites (blockDocs blocks)
             let segments = \case
                   Flow doc -> segmentsJSON modules kinds doc
                   Table rows -> [J.object ["text" .= ("" :: T.Text), "table" .= [[segmentsJSON modules kinds name, segmentsJSON modules kinds rest] | (name, rest) <- rows]]]
@@ -1049,7 +1051,7 @@ runCommand srv uri pos r = do
                       Right cmd -> do
                         ran <- isolated (runInteractionCommand file cmd)
                         rs <- takeResponses (srvSession srv)
-                        encoded <- encodeDisplayed rs
+                        encoded <- encodeDisplayed (srvSites srv) rs
                         given <- forM (solutions rs) \(n, e) -> do
                           ip <- lift (lookupInteractionPoint (InteractionId n))
                           _ <- runInteractionCommand file (Cmd_give WithoutForce (InteractionId n) (ipRange ip) (T.unpack e))
@@ -1181,7 +1183,7 @@ goalDetails srv uri pos rw = do
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)
             _ <- runInteractionCommand file (Cmd_goal_type_context rw ii range "")
-            encodeDisplayed =<< takeResponses (srvSession srv)
+            encodeDisplayed (srvSites srv) =<< takeResponses (srvSession srv)
           pure case outcome of
             Left (e :: SomeException) -> J.object ["goal" .= goalId g, "error" .= displayException e]
             Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded]

@@ -36,6 +36,7 @@ library
     AgdaLsp.Aspect
     AgdaLsp.Commands
     AgdaLsp.Render
+    AgdaLsp.SiteIndex
     AgdaLsp.Server
     AgdaLsp.Snapshot
     AgdaLsp.Text

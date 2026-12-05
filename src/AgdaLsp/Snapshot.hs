@@ -53,6 +53,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
+import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
 import Agda.Syntax.Internal (Clause (..), Dom, Type, telToList, unDom)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
@@ -202,8 +203,8 @@ goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, 
   g : _ -> Just g
   [] -> Nothing
 
-takeSnapshot :: FilePath -> Int32 -> T.Text -> CheckResult -> [(Int, T.Text)] -> CommandM Snapshot
-takeSnapshot file version text result goalTypes = do
+takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> [(Int, T.Text)] -> CommandM Snapshot
+takeSnapshot index file version text result goalTypes = do
   ips <- gets theInteractionPoints
   lift do
     modules <- moduleFiles
@@ -221,7 +222,7 @@ takeSnapshot file version text result goalTypes = do
     (names, symbols, (clauses, moduleParams)) <- localScope do
       setScope inside
       recomputeInverseScope
-      found <- nameInfos record modules own wanted
+      found <- nameInfos record index modules own wanted
       let here = moduleText (iTopLevelModuleName iface)
           writtenAt d = do
             t <- if dsModule d == here then IM.lookup (dsPos d) tokens else Nothing
@@ -242,7 +243,7 @@ takeSnapshot file version text result goalTypes = do
     diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))
     docs <- liftIO (readIORef recorded)
-    kinds <- siteKinds (M.elems docs) `catchError` \_ -> pure M.empty
+    kinds <- siteKinds index (M.elems docs) `catchError` \_ -> pure M.empty
     pure
       Snapshot
         { snapFile = file
@@ -498,22 +499,14 @@ highlighting modules info =
       let m = moduleText (Asp.defSiteModule d)
        in DefSite m (M.lookup m modules) (Asp.defSitePos d)
 
-nameInfos :: Record -> M.Map T.Text FilePath -> [(A.QName, Definition)] -> Set.Set DefSite -> TCM (M.Map DefSite NameInfo)
-nameInfos record modules own wanted = do
-  current <- useTC (stSignature . sigDefinitions)
-  imported <- useTC (stImports . sigDefinitions)
-  let candidates = own <> HMap.toList current <> HMap.toList imported
-      hits = mapMaybe (\(q, d) -> (,q,d) <$> siteOf q) candidates
-  fmap M.fromList . forM hits $ \(site, q, d) -> do
+nameInfos :: Record -> SiteIndex -> M.Map T.Text FilePath -> [(A.QName, Definition)] -> Set.Set DefSite -> TCM (M.Map DefSite NameInfo)
+nameInfos record index modules own wanted = do
+  let wantedSites = Set.map (\d -> (dsModule d, dsPos d)) wanted
+      fromOwn = [(site, q, d) | (q, d) <- own, Just site <- [siteOf q], Set.member site wantedSites]
+  found <- definitionsAt index wantedSites
+  fmap M.fromList . forM (M.elems (M.fromList [(site, (site, q, d)) | (site, q, d) <- found <> fromOwn])) $ \((m, pos), q, d) -> do
     ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure ""
-    pure (site, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
-  where
-    siteOf q = do
-      let r = A.nameBindingSite (A.qnameName q)
-      s <- P.rStart r
-      m <- P.rangeModule r
-      let site = DefSite (moduleText m) (M.lookup (moduleText m) modules) (fromIntegral (P.posPos s))
-      if Set.member site wanted then Just site else Nothing
+    pure (DefSite m (M.lookup m modules) pos, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
 
 kindOf :: Defn -> T.Text
 kindOf = \case

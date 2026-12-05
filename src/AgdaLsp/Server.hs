@@ -1,0 +1,615 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DuplicateRecordFields #-}
+
+module AgdaLsp.Server (run) where
+
+import Agda.Interaction.Base (ComputeMode (..), Interaction' (..), Rewrite (..))
+import Agda.Interaction.Command (CommandM)
+import Agda.Interaction.JSON (encodeTCM)
+import Agda.Interaction.JSONTop ()
+import Agda.Interaction.Response (Response, Response_boot (..))
+import Agda.Syntax.Common (InteractionId (..))
+import Agda.Syntax.Common.Aspect qualified as Asp
+import Agda.TypeChecking.Monad (InteractionPoint (..), lookupInteractionPoint)
+import AgdaLsp.Agda.Session
+import AgdaLsp.Commands
+import AgdaLsp.Snapshot
+import AgdaLsp.Text
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.Async (Async, async, cancel, waitCatch)
+import Control.Concurrent.MVar
+import Control.Concurrent.STM hiding (check)
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
+import Control.Monad
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.State (lift)
+import Data.Aeson ((.=))
+import Data.Aeson qualified as J
+import Data.Aeson.Lens (key, values, _Integer, _String)
+import Data.Aeson.Types qualified as J
+import Data.IntMap.Strict qualified as IM
+import Data.List (sortOn)
+import Data.Map.Strict qualified as M
+import Data.Maybe (fromMaybe)
+import Data.Proxy (Proxy (..))
+import Data.Set qualified as S
+import Data.Text qualified as T
+import Data.Text.IO qualified as T
+import Language.LSP.Protocol.Lens qualified as L
+import Language.LSP.Protocol.Message hiding (Request)
+import Language.LSP.Protocol.Types
+import Language.LSP.Server
+import Language.LSP.VFS (virtualFileText, virtualFileVersion)
+import System.Directory (doesFileExist, withCurrentDirectory)
+import System.FilePath (takeDirectory)
+import System.Timeout (timeout)
+
+newtype Config = Config {cfgDebounce :: Int}
+
+parseSettings :: Config -> J.Value -> Either T.Text Config
+parseSettings old =
+  either (Left . T.pack) Right
+    . J.parseEither (J.withObject "agda-lsp" \o -> Config . fromMaybe (cfgDebounce old) <$> o J..:? "debounce")
+
+data Server = Server
+  { srvSession :: Session
+  , srvSnapshots :: TVar (M.Map NormalizedUri Snapshot)
+  , srvGoalInfo :: TVar (M.Map NormalizedUri J.Value)
+  , srvSettled :: TVar (S.Set NormalizedUri)
+  , srvChecks :: MVar (M.Map NormalizedUri (Async ()))
+  , srvCommand :: MVar (Maybe (Async ()))
+  }
+
+type Lsp = LspM Config
+
+run :: IO Int
+run = do
+  session <- newSession
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing
+  runServer
+    ServerDefinition
+      { defaultConfig = Config 300
+      , configSection = "agda-lsp"
+      , parseConfig = parseSettings
+      , onConfigChange = const (pure ())
+      , doInitialize = \env _ -> pure (Right env)
+      , staticHandlers = const (handlers srv)
+      , interpretHandler = \env -> Iso (runLspT env) liftIO
+      , options =
+          defaultOptions
+            { optTextDocumentSync =
+                Just (TextDocumentSyncOptions (Just True) (Just TextDocumentSyncKind_Incremental) Nothing Nothing (Just (InR (SaveOptions (Just False)))))
+            , optCompletionTriggerCharacters = Just ['.']
+            , optExecuteCommandCommands = Just ["agda.run"]
+            , optServerInfo = Just (ServerInfo "agda-lsp" Nothing)
+            }
+      }
+
+handlers :: Server -> Handlers Lsp
+handlers srv =
+  mconcat
+    [ notificationHandler SMethod_Initialized \_ -> pure ()
+    , notificationHandler SMethod_WorkspaceDidChangeConfiguration \_ -> pure ()
+    , notificationHandler SMethod_SetTrace \_ -> pure ()
+    , notificationHandler SMethod_TextDocumentDidOpen \msg -> schedule srv True (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidChange \msg -> schedule srv False (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidSave \msg -> rescheduleImporters srv (toNormalizedUri (msg ^. L.params . L.textDocument . L.uri))
+    , notificationHandler SMethod_TextDocumentDidClose \msg -> closed srv (msg ^. L.params . L.textDocument . L.uri)
+    , requestHandler SMethod_TextDocumentHover \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+          respond . Right . maybe (InR Null) InL $ found >>= \s -> hoverAt s (positionToOffset (snapText s) (p ^. L.position))
+    , requestHandler SMethod_TextDocumentDefinition \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
+          locs <- case found >>= \s -> (s,) <$> (tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef) of
+            Just (s, site) ->
+              let file = maybe (dsFile site) Just (M.lookup site (snapNames s) >>= niFile)
+               in maybe [] pure <$> siteLocation srv site {dsFile = file}
+            Nothing -> pure []
+          respond (Right (InL (Definition (InR locs))))
+    , requestHandler SMethod_TextDocumentReferences \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
+          snaps <- liftIO (readTVarIO (srvSnapshots srv))
+          let target = found >>= \s -> tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef
+              includeDecl = p ^. L.context . L.includeDeclaration
+          respond . Right . InL $ case target of
+            Nothing -> []
+            Just site ->
+              [ Location (fromNormalizedUri u) (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t))
+              | (u, s) <- M.toList snaps
+              , t <- IM.elems (snapTokens s)
+              , tokDef t == Just site
+              , includeDecl || not (tokHere t)
+              ]
+    , requestHandler SMethod_TextDocumentDocumentSymbol \req respond ->
+        fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
+          respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
+    , requestHandler SMethod_TextDocumentCompletion \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+          respond . Right . InL $ keywordItems <> maybe [] (map completionItem . snapScope) found
+    , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond ->
+        fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
+          respond . Right $ maybe (InR Null) (InL . semanticTokens) found
+    , requestHandler SMethod_TextDocumentCodeAction \req respond -> do
+        let p = req ^. L.params
+            uri = p ^. L.textDocument . L.uri
+            start = p ^. L.range . L.start
+        fromSnapshot srv uri \found ->
+          respond . Right . InL $ case found of
+            Just s
+              | snapLoaded s
+              , Just _ <- goalAt s (positionToOffset (snapText s) start) ->
+                  [ InR (codeAction uri start c)
+                  | c <- commands
+                  , csName c `elem` ["give", "refine", "makeCase", "autoOne", "elaborateGive", "solveOne", "intro"]
+                  ]
+            _ -> []
+    , requestHandler SMethod_WorkspaceExecuteCommand \req respond -> do
+        let p = req ^. L.params
+        case (p ^. L.command, p ^. L.arguments) of
+          ("agda.run", Just [arg]) -> case J.parseEither runParams arg of
+            Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+            Right (uri, pos, r) -> runCommand srv uri pos r >>= respond . Right . InL
+          _ -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) "expected agda.run with one argument" Nothing))
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
+        case J.parseEither goalsParams (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right (uri, pos) -> fromSnapshot srv uri \found -> do
+            info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
+            checking <- liftIO (M.member (toNormalizedUri uri) <$> readMVar (srvChecks srv))
+            respond (Right (goalsResult found info pos checking))
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) \req respond ->
+        case J.parseEither goalParams (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right (uri, pos, rw) -> goalDetails srv uri pos rw >>= respond . Right
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
+        abort srv
+        respond (Right J.Null)
+    ]
+
+codeAction :: Uri -> Position -> CommandSpec -> CodeAction
+codeAction uri pos c =
+  CodeAction
+    (csTitle c)
+    (Just CodeActionKind_RefactorRewrite)
+    Nothing
+    Nothing
+    Nothing
+    Nothing
+    (Just (Command (csTitle c) "agda.run" (Just [J.object ["uri" .= uri, "position" .= pos, "command" .= csName c]])))
+    Nothing
+
+schedule :: Server -> Bool -> NormalizedUri -> Lsp ()
+schedule srv now nuri = do
+  env <- getLspEnv
+  delay <- if now then pure 0 else cfgDebounce <$> getConfig
+  liftIO $ modifyMVar_ (srvChecks srv) \checks -> do
+    mapM_ cancel (M.lookup nuri checks)
+    a <- async do
+      threadDelay (delay * 1000)
+      runLspT env (check srv nuri)
+    _ <- forkIO do
+      _ <- waitCatch a
+      modifyMVar_ (srvChecks srv) (pure . M.update (\b -> if a == b then Nothing else Just b) nuri)
+    pure (M.insert nuri a checks)
+
+rescheduleImporters :: Server -> NormalizedUri -> Lsp ()
+rescheduleImporters srv nuri = do
+  snaps <- liftIO (readTVarIO (srvSnapshots srv))
+  forM_ (uriToFilePath (fromNormalizedUri nuri)) \file ->
+    forM_ (M.toList snaps) \(u, s) ->
+      when (u /= nuri && file `elem` M.elems (snapModuleFiles s)) (schedule srv True u)
+
+closed :: Server -> Uri -> Lsp ()
+closed srv uri = do
+  let nuri = toNormalizedUri uri
+  liftIO do
+    modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks)
+    atomically do
+      modifyTVar' (srvSnapshots srv) (M.delete nuri)
+      modifyTVar' (srvGoalInfo srv) (M.delete nuri)
+      modifyTVar' (srvSettled srv) (S.delete nuri)
+    mapM_ (forget (srvSession srv)) (uriToFilePath uri)
+  publish uri Nothing []
+
+check :: Server -> NormalizedUri -> Lsp ()
+check srv nuri = do
+  let uri = fromNormalizedUri nuri
+  vf <- getVirtualFile nuri
+  forM_ ((,) <$> vf <*> uriToFilePath uri) \(f, file) -> do
+    let text = virtualFileText f
+        version = virtualFileVersion f
+    previous <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+    result <- liftIO (synchronous (checkText (srvSession srv) file version text previous))
+    case result of
+      Left e -> publish uri (Just version) [internalError e]
+      Right (snap, info) -> do
+        liftIO $ atomically do
+          modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
+          modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
+        publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
+        sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "loaded" .= snapLoaded snap])
+        refreshTokens
+  liftIO (atomically (modifyTVar' (srvSettled srv) (S.insert nuri)))
+  where
+    internalError e =
+      Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
+
+checkText :: Session -> FilePath -> Int32 -> T.Text -> Maybe Snapshot -> IO (Snapshot, J.Value)
+checkText session file version text previous = inDocument session file do
+  r <- loadText file text
+  case r of
+    Right result -> do
+      _ <- takeResponses session
+      _ <- runInteractionCommand file (Cmd_metas Simplified)
+      encoded <- encodeDisplayed =<< takeResponses session
+      let info = case encoded of
+            v : _ -> v
+            [] -> J.Null
+          goalTypes =
+            [ (fromIntegral n, t)
+            | g <- info ^.. key "info" . key "visibleGoals" . values
+            , Just n <- [g ^? key "constraintObj" . key "id" . _Integer]
+            , Just t <- [g ^? key "type" . _String]
+            ]
+      snap <- takeSnapshot file version text result goalTypes
+      pure (snap, info)
+    Left err -> do
+      snap <- lift (failedSnapshot file version text err previous)
+      pure (snap, J.Null)
+
+encodeDisplayed :: [Response] -> CommandM [J.Value]
+encodeDisplayed rs = lift (mapM encodeTCM (filter displayed rs))
+  where
+    displayed = \case
+      Resp_DisplayInfo {} -> True
+      Resp_RunningInfo {} -> True
+      Resp_Mimer {} -> True
+      _ -> False
+
+synchronous :: IO a -> IO (Either SomeException a)
+synchronous act =
+  try act >>= \case
+    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+    r -> pure r
+
+publish :: Uri -> Maybe Int32 -> [Diagnostic] -> Lsp ()
+publish uri version ds = sendNotification SMethod_TextDocumentPublishDiagnostics (PublishDiagnosticsParams uri version ds)
+
+refreshTokens :: Lsp ()
+refreshTokens = do
+  caps <- getClientCapabilities
+  when (caps ^? L.workspace . _Just . L.semanticTokens . _Just . L.refreshSupport . _Just == Just True) $
+    void (sendRequest SMethod_WorkspaceSemanticTokensRefresh Nothing (const (pure ())))
+
+diagnostic :: Snapshot -> Diag -> Diagnostic
+diagnostic s d =
+  Diagnostic
+    (maybe (Range (Position 0 0) (Position 0 0)) (\(a, b) -> rangeOfOffsets (snapText s) a (max b a)) (diagRange d))
+    (Just case diagSeverity d of SevError -> DiagnosticSeverity_Error; SevWarning -> DiagnosticSeverity_Warning; SevInfo -> DiagnosticSeverity_Information)
+    Nothing
+    Nothing
+    (Just "agda")
+    (diagMessage d)
+    Nothing
+    Nothing
+    Nothing
+
+fromSnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
+fromSnapshot srv uri k = do
+  let nuri = toNormalizedUri uri
+  settled <- liftIO (S.member nuri <$> readTVarIO (srvSettled srv))
+  if settled
+    then k . M.lookup nuri =<< liftIO (readTVarIO (srvSnapshots srv))
+    else do
+      env <- getLspEnv
+      void . liftIO . forkIO $ do
+        _ <- timeout 600000000 (atomically (readTVar (srvSettled srv) >>= \s -> unless (S.member nuri s) retry))
+        snaps <- readTVarIO (srvSnapshots srv)
+        runLspT env (k (M.lookup nuri snaps))
+
+hoverAt :: Snapshot -> Int -> Maybe Hover
+hoverAt s off = case goalAt s off of
+  Just g ->
+    Just
+      ( Hover
+          (InL (MarkupContent MarkupKind_Markdown ("**Goal** ?" <> T.pack (show (goalId g)) <> "\n```agda\n" <> goalType g <> "\n```")))
+          (Just (rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)))
+      )
+  Nothing -> do
+    t <- tokenAt s off
+    let range = Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t))
+        noteText = [tokNote t | not (T.null (tokNote t))]
+        nameText = case tokDef t >>= (`M.lookup` snapNames s) of
+          Just n -> ["```agda\n" <> niQualified n <> " : " <> niType n <> "\n```", "*" <> niKind n <> "*"]
+          Nothing -> case tokAspect t of
+            Just (Asp.Name (Just k) _) -> ["*" <> nameKindLabel k <> "*"]
+            _ -> []
+        parts = nameText <> noteText
+    if null parts then Nothing else Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" parts))) range)
+
+nameKindLabel :: Asp.NameKind -> T.Text
+nameKindLabel = \case
+  Asp.Bound -> "bound variable"
+  Asp.Generalizable -> "generalizable variable"
+  Asp.Constructor _ -> "constructor"
+  Asp.Datatype -> "data"
+  Asp.Field -> "field"
+  Asp.Function -> "function"
+  Asp.Module -> "module"
+  Asp.Postulate -> "postulate"
+  Asp.Primitive -> "primitive"
+  Asp.Record -> "record"
+  Asp.Argument -> "named argument"
+  Asp.Macro -> "macro"
+
+siteLocation :: Server -> DefSite -> Lsp (Maybe Location)
+siteLocation srv site = case dsFile site of
+  Nothing -> pure Nothing
+  Just file -> do
+    let uri = filePathToUri file
+    snaps <- liftIO (readTVarIO (srvSnapshots srv))
+    vf <- getVirtualFile (toNormalizedUri uri)
+    ti <- case (vf, M.lookup (toNormalizedUri uri) snaps) of
+      (Just f, _) -> pure (Just (indexText (virtualFileText f)))
+      (_, Just s) -> pure (Just (snapText s))
+      _ -> liftIO do
+        exists <- doesFileExist file
+        if exists then Just . indexText <$> T.readFile file else pure Nothing
+    pure (fmap (\t -> let p = offsetToPosition t (dsPos site) in Location uri (Range p p)) ti)
+
+documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
+documentSymbol s sym =
+  DocumentSymbol
+    (symName sym)
+    (if T.null (symType sym) then Nothing else Just (symType sym))
+    (kind (symKind sym))
+    Nothing
+    Nothing
+    r
+    r
+    (if null (symChildren sym) then Nothing else Just (map (documentSymbol s) (symChildren sym)))
+  where
+    r = rangeOfOffsets (snapText s) (symFrom sym) (symTo sym)
+    kind = \case
+      "data" -> SymbolKind_Enum
+      "record" -> SymbolKind_Struct
+      "constructor" -> SymbolKind_EnumMember
+      "field" -> SymbolKind_Field
+      "postulate" -> SymbolKind_Constant
+      _ -> SymbolKind_Function
+
+keywords :: [T.Text]
+keywords =
+  [ "abstract", "codata", "coinductive", "constructor", "data", "do", "eta-equality", "field", "forall", "hiding", "import", "in"
+  , "inductive", "infix", "infixl", "infixr", "instance", "interleaved", "let", "macro", "module", "mutual", "no-eta-equality"
+  , "opaque", "open", "overlap", "pattern", "postulate", "primitive", "private", "public", "quote", "quoteTerm", "record"
+  , "renaming", "rewrite", "syntax", "tactic", "to", "unfolding", "unquote", "unquoteDecl", "unquoteDef", "using", "variable"
+  , "where", "with"
+  ]
+
+blankItem :: T.Text -> CompletionItem
+blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+
+keywordItems :: [CompletionItem]
+keywordItems = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- keywords]
+
+completionItem :: Entry -> CompletionItem
+completionItem e = blankItem (entryName e) & L.kind ?~ kind & L.detail ?~ (entryKind e <> " " <> entryQualified e)
+  where
+    kind = case entryKind e of
+      "constructor" -> CompletionItemKind_EnumMember
+      "field" -> CompletionItemKind_Field
+      "data" -> CompletionItemKind_Enum
+      "record" -> CompletionItemKind_Struct
+      "module" -> CompletionItemKind_Module
+      "postulate" -> CompletionItemKind_Constant
+      _ -> CompletionItemKind_Function
+
+semanticTokens :: Snapshot -> SemanticTokens
+semanticTokens s = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens defaultSemanticTokensLegend absolute)
+  where
+    ti = snapText s
+    absolute =
+      sortOn
+        (\t -> (t ^. L.line, t ^. L.startChar))
+        [ SemanticTokenAbsolute l c len ty mods
+        | t <- IM.elems (snapTokens s)
+        , Just ty <- [tokenType t]
+        , let mods = [SemanticTokenModifiers_Declaration | tokHere t] <> [SemanticTokenModifiers_DefaultLibrary | isBuiltin t]
+        , (l, c, len) <- pieces (tokFrom t) (tokTo t)
+        , len > 0
+        ]
+    pieces from to =
+      let Position l1 c1 = offsetToPosition ti from
+          Position l2 c2 = offsetToPosition ti to
+          width l = fromIntegral (utf16Length (lineText ti (fromIntegral l)))
+       in if l1 == l2
+            then [(l1, c1, c2 - c1)]
+            else (l1, c1, width l1 - c1) : [(l, 0, width l) | l <- [l1 + 1 .. l2 - 1]] <> [(l2, 0, c2)]
+    isBuiltin t = case tokAspect t of
+      Just Asp.PrimitiveType -> True
+      Just (Asp.Name (Just Asp.Primitive) _) -> True
+      _ -> False
+    tokenType t = case tokAspect t of
+      Just Asp.Comment -> Just SemanticTokenTypes_Comment
+      Just Asp.Keyword -> Just SemanticTokenTypes_Keyword
+      Just Asp.String -> Just SemanticTokenTypes_String
+      Just Asp.Number -> Just SemanticTokenTypes_Number
+      Just Asp.Symbol -> Just SemanticTokenTypes_Operator
+      Just Asp.PrimitiveType -> Just SemanticTokenTypes_Type
+      Just Asp.Pragma -> Just SemanticTokenTypes_Decorator
+      Just Asp.Hole -> Just SemanticTokenTypes_Macro
+      Just (Asp.Name (Just k) _) -> Just case k of
+        Asp.Bound -> SemanticTokenTypes_Variable
+        Asp.Generalizable -> SemanticTokenTypes_TypeParameter
+        Asp.Constructor _ -> SemanticTokenTypes_EnumMember
+        Asp.Datatype -> SemanticTokenTypes_Type
+        Asp.Field -> SemanticTokenTypes_Property
+        Asp.Function -> SemanticTokenTypes_Function
+        Asp.Module -> SemanticTokenTypes_Namespace
+        Asp.Postulate -> SemanticTokenTypes_Function
+        Asp.Primitive -> SemanticTokenTypes_Function
+        Asp.Record -> SemanticTokenTypes_Struct
+        Asp.Argument -> SemanticTokenTypes_Parameter
+        Asp.Macro -> SemanticTokenTypes_Macro
+      _ -> Nothing
+
+runParams :: J.Value -> J.Parser (Uri, Maybe Position, Request)
+runParams = J.withObject "agda.run" \o -> do
+  uri <- o J..: "uri"
+  pos <- o J..:? "position"
+  cmd <- o J..: "command"
+  rw <- maybe Simplified rewriteOf <$> o J..:? "rewrite"
+  cm <- maybe DefaultCompute computeModeOf <$> o J..:? "computeMode"
+  expr <- o J..:? "expr"
+  backend <- o J..:? "backend"
+  flag <- fromMaybe False <$> o J..:? "flag"
+  pure (uri, pos, Request cmd rw cm expr backend flag)
+
+rewriteOf :: T.Text -> Rewrite
+rewriteOf = \case
+  "AsIs" -> AsIs
+  "Instantiated" -> Instantiated
+  "HeadNormal" -> HeadNormal
+  "Normalised" -> Normalised
+  _ -> Simplified
+
+computeModeOf :: T.Text -> ComputeMode
+computeModeOf = \case
+  "HeadCompute" -> HeadCompute
+  "IgnoreAbstract" -> IgnoreAbstract
+  "UseShowInstance" -> UseShowInstance
+  _ -> DefaultCompute
+
+data Ran = Ran (Either T.Text ()) [Response] [J.Value]
+
+runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp J.Value
+runCommand srv uri pos r = do
+  let nuri = toNormalizedUri uri
+  case (lookupCommand (reqCommand r), uriToFilePath uri) of
+    (Nothing, _) -> failure ("unknown command " <> reqCommand r)
+    (_, Nothing) -> failure "this document is not a file"
+    (Just spec, Just file) -> do
+      snap <- currentSnapshot srv nuri
+      case snap of
+        Nothing -> failure "this document is not open"
+        Just s
+          | reqCommand r == "load" -> display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s])
+          | not (snapLoaded s) -> failure "the document has errors: Agda's commands work once it checks"
+          | otherwise -> do
+              let ti = snapText s
+                  goal = pos >>= goalAt s . positionToOffset ti
+                  input = case goal of
+                    Just g -> fromMaybe (holeContents (sliceOffsets ti (goalFrom g) (goalTo g))) (reqExpr r)
+                    Nothing -> fromMaybe "" (reqExpr r)
+              if csGoal spec && null goal
+                then failure "there is no goal here: put the cursor in a hole ({! !} or ?)"
+                else do
+                  let inDirectory = if reqCommand r == "compile" then withCurrentDirectory (takeDirectory file) else id
+                  outcome <- liftIO . runInBackground srv . inDirectory . inDocument (srvSession srv) file $ do
+                    _ <- takeResponses (srvSession srv)
+                    range <- case goal of
+                      Just g -> lift (Just . ipRange <$> lookupInteractionPoint (InteractionId (goalId g)))
+                      Nothing -> pure Nothing
+                    case interactionFor r file ((,) . goalId <$> goal <*> range) input of
+                      Left msg -> pure (Ran (Left msg) [] [])
+                      Right cmd -> do
+                        ran <- runInteractionCommand file cmd
+                        rs <- takeResponses (srvSession srv)
+                        encoded <- encodeDisplayed rs
+                        pure (Ran (if ran then Right () else Left "the document is not loaded") rs encoded)
+                  case outcome of
+                    Left e -> failure ("the command was aborted or failed: " <> T.pack (displayException e))
+                    Right (Ran (Left msg) _ _) -> failure msg
+                    Right (Ran (Right ()) responses encoded) -> do
+                      let goalOffsets n = (\g -> (goalFrom g, goalTo g)) <$> lookupGoal s n
+                          edits = editsOf ti goalOffsets responses
+                      unless (null edits) do
+                        let changes = M.singleton uri [TextEdit (rangeOfOffsets ti (editFrom e) (editTo e)) (editText e) | e <- sortOn (negate . editFrom) edits]
+                        void (sendRequest SMethod_WorkspaceApplyEdit (ApplyWorkspaceEditParams (Just (csTitle spec)) (WorkspaceEdit (Just changes) Nothing Nothing)) (const (pure ())))
+                      display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "responses" .= encoded, "edited" .= not (null edits)])
+  where
+    lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
+      g : _ -> Just g
+      [] -> Nothing
+    display :: J.Value -> Lsp J.Value
+    display v = do
+      sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/display")) (J.object ["uri" .= uri, "display" .= v])
+      pure v
+    failure :: T.Text -> Lsp J.Value
+    failure msg = display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg])
+
+runInBackground :: Server -> IO a -> IO (Either SomeException a)
+runInBackground srv act = do
+  a <- async act
+  modifyMVar_ (srvCommand srv) (const (pure (Just (void a))))
+  r <- waitCatch a
+  modifyMVar_ (srvCommand srv) (const (pure Nothing))
+  pure r
+
+abort :: Server -> Lsp ()
+abort srv = liftIO do
+  readMVar (srvCommand srv) >>= mapM_ cancel
+  modifyMVar_ (srvChecks srv) \checks -> M.empty <$ mapM_ cancel checks
+
+currentSnapshot :: Server -> NormalizedUri -> Lsp (Maybe Snapshot)
+currentSnapshot srv nuri = do
+  vf <- getVirtualFile nuri
+  snaps <- liftIO (readTVarIO (srvSnapshots srv))
+  case (vf, M.lookup nuri snaps) of
+    (Nothing, _) -> pure Nothing
+    (Just f, Just s) | snapVersion s == virtualFileVersion f -> pure (Just s)
+    _ -> do
+      liftIO (modifyMVar_ (srvChecks srv) \checks -> M.delete nuri checks <$ mapM_ cancel (M.lookup nuri checks))
+      check srv nuri
+      liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+
+goalsParams :: J.Value -> J.Parser (Uri, Maybe Position)
+goalsParams = J.withObject "agda/goals" \o -> (,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..:? "position"
+
+goalParams :: J.Value -> J.Parser (Uri, Position, Rewrite)
+goalParams = J.withObject "agda/goal" \o ->
+  (,,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..: "position" <*> (maybe Simplified rewriteOf <$> o J..:? "rewrite")
+
+goalsResult :: Maybe Snapshot -> Maybe J.Value -> Maybe Position -> Bool -> J.Value
+goalsResult found info pos checking = case found of
+  Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking]
+  Just s ->
+    J.object
+      [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= goalType g] | g <- snapGoals s]
+      , "current" .= (goalId <$> (pos >>= goalAt s . positionToOffset (snapText s)))
+      , "loaded" .= snapLoaded s
+      , "checking" .= checking
+      , "info" .= fromMaybe J.Null info
+      , "diagnostics"
+          .= [ J.object
+                 [ "severity" .= T.pack (show (diagSeverity d))
+                 , "message" .= diagMessage d
+                 , "range" .= (uncurry (rangeOfOffsets (snapText s)) <$> diagRange d)
+                 ]
+             | d <- snapDiagnostics s
+             ]
+      ]
+
+goalDetails :: Server -> Uri -> Position -> Rewrite -> Lsp J.Value
+goalDetails srv uri pos rw = do
+  snap <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
+  case (snap, uriToFilePath uri) of
+    (Just s, Just file)
+      | snapLoaded s
+      , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
+          outcome <- liftIO . try . inDocument (srvSession srv) file $ do
+            _ <- takeResponses (srvSession srv)
+            let ii = InteractionId (goalId g)
+            range <- lift (ipRange <$> lookupInteractionPoint ii)
+            _ <- runInteractionCommand file (Cmd_goal_type_context rw ii range "")
+            encodeDisplayed =<< takeResponses (srvSession srv)
+          pure case outcome of
+            Left (e :: SomeException) -> J.object ["goal" .= goalId g, "error" .= displayException e]
+            Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded]
+    _ -> pure J.Null

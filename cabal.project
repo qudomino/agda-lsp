@@ -1,0 +1,5 @@
+packages: .
+with-compiler: ghc-9.10.3
+
+package Agda
+  optimization: 1

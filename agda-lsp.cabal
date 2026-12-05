@@ -1,0 +1,75 @@
+cabal-version:      3.0
+name:               agda-lsp
+version:            0.1.0.0
+synopsis:           A language server for Agda that type-checks in process
+license:            NONE
+author:             Quentin Domino
+build-type:         Simple
+
+common shared
+  default-language: GHC2021
+  default-extensions:
+    BlockArguments
+    LambdaCase
+    OverloadedStrings
+    PatternSynonyms
+    TupleSections
+    DerivingStrategies
+    StrictData
+  ghc-options: -Wall -Wno-name-shadowing -Wno-unused-do-bind
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    AgdaLsp.Agda.Session
+    AgdaLsp.Commands
+    AgdaLsp.Server
+    AgdaLsp.Snapshot
+    AgdaLsp.Text
+  build-depends:
+    base >=4.18 && <5,
+    Agda ==2.9.0,
+    aeson,
+    async,
+    bytestring,
+    containers,
+    directory,
+    filepath,
+    lens,
+    lens-aeson,
+    lsp ^>=2.8,
+    lsp-types,
+    mtl,
+    stm,
+    text,
+    unordered-containers,
+    vector
+
+executable agda-lsp
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  ghc-options:      -threaded -rtsopts
+  build-depends:    base, agda-lsp
+
+test-suite tests
+  import:             shared
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Main.hs
+  ghc-options:        -threaded
+  build-depends:
+    base,
+    bytestring,
+    aeson,
+    directory,
+    filepath,
+    lens,
+    lens-aeson,
+    lsp-test ^>=0.18,
+    lsp-types,
+    tasty,
+    tasty-hunit,
+    text
+  build-tool-depends: agda-lsp:agda-lsp

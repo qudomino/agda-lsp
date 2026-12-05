@@ -1,0 +1,188 @@
+module AgdaLsp.Agda.Session
+  ( Session
+  , newSession
+  , inDocument
+  , takeResponses
+  , forget
+  , loadText
+  , runInteractionCommand
+  ) where
+
+import Agda.Compiler.Backend (parseBackendOptions)
+import Agda.Compiler.Builtin (builtinBackends)
+import Agda.Interaction.Base
+import Agda.Interaction.Command (CommandM)
+import Agda.Interaction.Imports (CheckResult, Source (..), pattern TypeCheck, typeCheckMain)
+import Agda.Interaction.FindFile (rootNameModule)
+import Agda.Interaction.InteractionTop (independent, runInteraction, sortInteractionPoints)
+import Agda.Interaction.Options
+import Agda.Interaction.Response (Response, Response_boot (..))
+import Agda.Syntax.Concrete qualified as C
+import Agda.Syntax.Parser (moduleNameParser, moduleParser, parse, parseFile)
+import Agda.Syntax.Position (beginningOfFile, getRange, mkRangeFile, rangeFromAbsolutePath)
+import Agda.Syntax.TopLevelModuleName
+import Agda.TypeChecking.Monad
+import Agda.TypeChecking.Warnings (warning)
+import Agda.Utils.FileName (absolute, filePath)
+import Agda.Utils.IORef.Strict qualified as Strict
+import Agda.Syntax.Concrete.Name (isNoName)
+import Agda.Utils.Singleton (singleton)
+import Agda.Utils.Time (getClockTime)
+import Agda.Utils.WithDefault (lensKeepDefault)
+import Control.Concurrent.MVar
+import Control.Concurrent.STM (newTChanIO, newTVarIO)
+import Control.Exception (onException)
+import Control.Monad.Except (catchError)
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.State (gets, lift, modify, runStateT)
+import Data.IORef
+import Data.Map.Strict qualified as M
+import Data.Set qualified as Set
+import Data.Text qualified as T
+import Data.Text.Lazy qualified as TL
+import System.Directory (doesFileExist, getModificationTime)
+
+data Session = Session
+  { sesLock :: MVar ()
+  , sesTC :: Strict.IORef TCState
+  , sesFresh :: CommandState
+  , sesSaved :: IORef (M.Map FilePath (TCState, CommandState))
+  , sesOutput :: IORef [Response]
+  }
+
+newSession :: IO Session
+newSession = do
+  ref <- Strict.newIORef =<< initStateIO
+  out <- newIORef []
+  queue <- CommandQueue <$> newTChanIO <*> newTVarIO Nothing
+  saved <- newIORef M.empty
+  lock <- newMVar ()
+  let s = Session lock ref (initCommandState queue) saved out
+  runTC s do
+    setSession lensBackends builtinBackends
+    setInteractionOutputCallback \r -> case r of
+      Resp_HighlightingInfo {} -> pure ()
+      Resp_ClearHighlighting {} -> pure ()
+      _ -> liftIO (modifyIORef' out (r :))
+  pure s
+
+environment :: TCEnv
+environment = set eHighlightingMethod Direct (set eHighlightingLevel NonInteractive initEnv)
+
+runTC :: Session -> TCM a -> IO a
+runTC s m = unTCM m (sesTC s) environment
+
+takeResponses :: Session -> CommandM [Response]
+takeResponses s = liftIO (reverse <$> atomicModifyIORef' (sesOutput s) ([],))
+
+inDocument :: Session -> FilePath -> CommandM a -> IO a
+inDocument s file act = withMVar (sesLock s) \_ -> do
+  before <- Strict.readIORef (sesTC s)
+  saved <- M.lookup file <$> readIORef (sesSaved s)
+  start <- case saved of
+    Just (st, cs) -> do
+      Strict.writeIORef (sesTC s) (set lensPersistentState (before ^. lensPersistentState) st)
+      pure cs
+    Nothing -> pure (sesFresh s)
+  writeIORef (sesOutput s) []
+  (a, cs) <- runTC s (runStateT act start) `onException` Strict.writeIORef (sesTC s) before
+  after <- Strict.readIORef (sesTC s)
+  modifyIORef' (sesSaved s) (M.insert file (after, cs))
+  pure a
+
+forget :: Session -> FilePath -> IO ()
+forget s file = withMVar (sesLock s) \_ -> modifyIORef' (sesSaved s) (M.delete file)
+
+loadText :: FilePath -> T.Text -> CommandM (Either TCErr CheckResult)
+loadText file text = do
+  modify \st -> st {theInteractionPoints = [], theCurrentFile = Nothing}
+  fp <- liftIO (absolute file)
+  modify \st -> st {theCurrentFilePath = Just fp}
+  lift resetState
+  attempt fp `catchError` (pure . Left)
+  where
+    attempt fp = do
+      sf <- lift (srcFromPath fp)
+      src <- lift (parseSourceText fp sf text)
+      warnings <- lift (useTC stTCWarnings)
+      opts0 <- gets optionsOnReload
+      backends <- lift (useSession lensBackends)
+      let (z, warns) = runOptM (parseBackendOptions backends [] opts0)
+      lift (mapM_ (warning . OptionWarning) warns)
+      case z of
+        Left err -> lift (typeError (OptionError err))
+        Right (_, opts) -> do
+          opts' <- lift (addTrustedExecutables opts)
+          let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
+              root = projectRoot fp (srcModuleName src)
+          lift (setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts'))
+      lift (modifyTCLens stTCWarnings (Set.union warnings))
+      ok <- lift (typeCheckMain TypeCheck src)
+      is <- lift (sortInteractionPoints =<< getInteractionPoints)
+      stamp <- liftIO (stampOf (filePath fp))
+      modify \st ->
+        st
+          { theInteractionPoints = is
+          , theCurrentFile = Just (CurrentFile fp (srcModuleName src) [] stamp)
+          }
+      pure (Right ok)
+    stampOf f = do
+      exists <- doesFileExist f
+      if exists then getModificationTime f else getClockTime
+
+-- | 'Agda.Interaction.Imports.parseSource', with the text given instead of
+--   read from the file.
+parseSourceText :: AbsolutePath -> SourceFile -> T.Text -> TCM Source
+parseSourceText f sourceFile text = do
+  let rf0 = mkRangeFile f Nothing
+      txt = T.unpack text
+  setCurrentRange (beginningOfFile rf0) do
+    mdOnly <- optMdOnlyAgdaBlocks <$> commandLineOptions
+    name0 <- moduleNameOf f . fst . fst =<< runPMDropWarnings (parseFile mdOnly moduleParser rf0 txt)
+    let rf = mkRangeFile f (Just name0)
+    setCurrentRange (beginningOfFile rf) do
+      ((parsed, attrs), fileType) <- runPM (parseFile mdOnly moduleParser rf txt)
+      name <- moduleNameOf f parsed
+      libs <- getAgdaLibFiles f name
+      pure
+        Source
+          { srcText = TL.fromStrict text
+          , srcFileType = fileType
+          , srcOrigin = sourceFile
+          , srcModule = parsed
+          , srcModuleName = name
+          , srcProjectLibs = libs
+          , srcAttributes = attrs
+          }
+
+-- | 'Agda.Interaction.Imports.moduleName', which that module does not export.
+moduleNameOf :: AbsolutePath -> C.Module -> TCM TopLevelModuleName
+moduleNameOf file parsed = do
+  let defaultName = rootNameModule file
+      raw = rawTopLevelModuleNameForModule parsed
+  topLevelModuleName =<< if isNoName raw
+    then setCurrentRange (rangeFromAbsolutePath file) do
+      m <- runPM (fst <$> parse moduleNameParser defaultName)
+        `catchError` \_ -> typeError (InvalidFileName file DoesNotCorrespondToValidModuleName)
+      case m of
+        C.Qual {} -> typeError (InvalidFileName file (RootNameModuleNotAQualifiedModuleName (T.pack defaultName)))
+        C.QName {} ->
+          pure
+            RawTopLevelModuleName
+              { rawModuleNameRange = getRange m
+              , rawModuleNameParts = singleton (T.pack defaultName)
+              , rawModuleNameInferred = True
+              }
+    else pure raw
+
+-- | Run one of Agda's interaction commands on the document, as the Emacs
+--   mode does. Agda would load the file from disk for a command that needs
+--   a loaded file when the document's last check failed; such a command is
+--   refused instead.
+runInteractionCommand :: FilePath -> Interaction -> CommandM Bool
+runInteractionCommand file cmd = do
+  fp <- liftIO (absolute file)
+  loaded <- gets ((== Just fp) . fmap currentFilePath . theCurrentFile)
+  if loaded || independent cmd
+    then True <$ runInteraction (\_ -> IOTCM file NonInteractive Direct cmd)
+    else pure False

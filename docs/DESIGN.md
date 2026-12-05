@@ -1,8 +1,9 @@
 # agda-lsp: design
 
-A language server for Agda that links Agda 2.9.0 as a library and type-checks
-the editor's text inside the server process. A VS Code extension in
-`editor/vscode` starts it and adds a goals panel.
+A language server for Agda that links Agda as a library (the 2.9.0 release,
+or a development commit) and type-checks the editor's text inside the server
+process. A VS Code extension in `editor/vscode` starts it and adds a goals
+panel.
 
 ## Checking
 
@@ -20,7 +21,9 @@ A check of a document:
    keeping the persistent state, i.e. the interfaces loaded so far;
 3. parses the editor's text: `parseSourceText`, a copy of
    `Agda.Interaction.Imports.parseSource` that takes the text instead of
-   reading the file;
+   reading the file. It gives Agda a copy of the text in an array of its own:
+   before the 2.9.0 release Agda computed the serialised size of a `Text` from
+   its whole underlying array, so writing the interface of a slice failed;
 4. type-checks it with `typeCheckMain`, as Agda's `cmd_load'` does, with the
    file's own path, so ranges, the project root and `.agda-lib` lookup refer to
    the real file;
@@ -124,9 +127,51 @@ Commands that take a normalisation (Emacs: `C-u` prefixes) take a `rewrite`
 argument (`AsIs`, `Instantiated`, `HeadNormal`, `Simplified`, `Normalised`);
 `compute` takes a `computeMode`.
 
+## Agda versions
+
+A server links one Agda, and reads and writes only interface files of that
+Agda's interface version (`currentInterfaceVersion`). To share `_build` with
+the `agda` someone uses, the server must be built from the same commit; the
+package version (2.9.0 for the release and the commits before it) names the
+`_build` directory but does not tell them apart.
+
+One source tree builds against several Agdas. Where Agda's API differs, the
+code goes through `AgdaLsp.Agda.Compat`, which has one implementation per API
+under `compat/` (`compat/2.9.0` for the release, `compat/2.9-dev` for the
+development commits `a0fa0bc` and `bb9e13d`), chosen by the cabal flag
+`agda-2-9-dev`. The differences so far: where back ends and the module-to-file
+map are stored (session state or `TCState`), where `AbstractName` and
+`KindOfName` are defined, the arguments of `Resp_HighlightingInfo`, the result
+of `prettyInfoError`, whether `prettyNormalForm` and `prettyInferredType` are
+exported, and `theCurrentFilePath`.
+
+`scripts/project.sh COMMIT` writes `cabal.project.COMMIT`: the main project
+plus a checkout of the commit under `~/.cache/agda-lsp/agda-COMMIT` as a
+local package, plus `compat/agda-COMMIT.project`, which sets the flag. The
+checkout is a git repository because Agda takes the commit it reports
+(`--version`) from git when it is compiled. `scripts/install.sh --agda COMMIT`
+builds with that project in `dist-COMMIT` and installs
+`~/.local/bin/agda-lsp-COMMIT`; `scripts/test.sh --agda COMMIT` runs the tests
+against it. `agda-lsp --agda ARGS` runs the linked Agda's own command line.
+
+The extension chooses the server per workspace (`editor/vscode/src/versions.ts`):
+
+- `agda-lsp.agda` names an `agda` executable. The extension reads its commit
+  from `agda --version`, starts `agda-lsp-COMMIT`, and sets `Agda_datadir` to
+  `agda --print-agda-data-dir`, so that the primitive modules and their
+  interfaces are the same files that `agda` uses.
+- `agda-lsp.agdaVersion` names the server's commit directly. With
+  `agda-lsp.agda` it replaces the commit that executable reports, which is
+  wrong when Agda was rebuilt without recompiling the module that records it.
+- Neither: `agda-lsp.server.path`, by default the release.
+
+A missing server is reported with an offer to build it in a terminal
+(`agda-lsp.sourceDirectory`). The status bar shows the version in use and runs
+**Agda: Choose Agda version**, which lists the installed `agda-lsp-*`.
+
 ## VS Code extension
 
-- Starts `agda-lsp` (setting `agda-lsp.server.path`).
+- Starts the server for the workspace's Agda (above).
 - Goals panel: a webview in the side bar listing the document's goals, with
   the type and context of the goal under the cursor, a normalise toggle, and
   click to jump to a goal.
@@ -140,8 +185,13 @@ argument (`AsIs`, `Instantiated`, `HeadNormal`, `Simplified`, `Normalised`);
 
 ## Tests
 
-`test/` drives the server with `lsp-test` against small fixture projects in
+`scripts/test.sh [--agda COMMIT]` runs the tests against the release or a
+commit. `test/` drives the server with `lsp-test` against small fixture projects in
 `test/fixtures`: diagnostics with correct UTF-16 ranges, hover, definition
 across modules, references, symbols, completion, semantic tokens, each goal
 action, the goals request, cancellation under rapid edits, and that an
 exception in one request does not stop the server.
+
+`editor/vscode/test` has headless tests of the panel (happy-dom) and of the
+choice of server (`versions.test.mjs`, with fake `agda` executables), and an
+end-to-end suite (`npm run test:e2e`) that starts a VS Code window.

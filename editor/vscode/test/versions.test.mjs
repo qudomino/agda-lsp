@@ -11,6 +11,7 @@ assert.equal(idOf("2.9.0"), "2.9.0");
 assert.equal(idOf("2.8.0-3d04bac2"), "3d04bac");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agda-lsp-versions-"));
+process.env.HOME = path.join(dir, "home");
 const script = (file, body) => {
   fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
   fs.chmodSync(file, 0o755);

@@ -1,0 +1,349 @@
+import { render } from "preact";
+import { useEffect, useReducer } from "preact/hooks";
+
+interface Position {
+  line: number;
+  character: number;
+}
+
+interface Range {
+  start: Position;
+  end: Position;
+}
+
+interface Definition {
+  file: string;
+  offset: number;
+  module: string;
+}
+
+interface Segment {
+  text: string;
+  type?: string;
+  modifiers?: string[];
+  role?: "heading" | "label";
+  definition?: Definition;
+}
+
+interface Rendered {
+  title: string;
+  segments: Segment[];
+}
+
+interface AgdaResponse {
+  kind: string;
+  rendered?: Rendered;
+  message?: string;
+  solution?: string;
+  info?: unknown;
+}
+
+interface Goal {
+  id: number;
+  range: Range;
+  type: string;
+}
+
+interface Goals {
+  goals: Goal[];
+  current: number | null;
+  loaded: boolean;
+  checking: boolean;
+  info?: { rendered?: Rendered };
+  diagnostics?: { severity: string; message: string; range: Range | null }[];
+}
+
+interface GoalDetails {
+  goal: number;
+  responses?: AgdaResponse[];
+  error?: string;
+}
+
+type Display =
+  | { kind: "Failure"; message: string }
+  | { kind: "Loaded"; loaded: boolean }
+  | { kind: "Responses"; command: string; responses: AgdaResponse[]; edited: boolean };
+
+interface Style {
+  colour?: string;
+  italic?: boolean;
+  bold?: boolean;
+}
+
+interface NameInfo {
+  name: string;
+  type: string;
+  kind: string;
+}
+
+type Incoming =
+  | { kind: "styles"; styles: Record<string, Style> }
+  | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; file: string }
+  | { kind: "display"; display: Display }
+  | { kind: "description"; id: number; info: NameInfo | null };
+
+type Outgoing =
+  | { kind: "ready" }
+  | { kind: "reveal"; id: number }
+  | { kind: "rewrite"; value: string }
+  | { kind: "command"; name: string }
+  | { kind: "open"; file: string; offset: number }
+  | { kind: "describe"; id: number; module: string; offset: number };
+
+declare function acquireVsCodeApi(): { postMessage(message: Outgoing): void };
+
+const vscode = acquireVsCodeApi();
+
+interface Tooltip {
+  id: number;
+  left: number;
+  top: number;
+  info?: NameInfo | null;
+}
+
+interface State {
+  styles: Record<string, Style>;
+  view?: { goals: Goals; goal: GoalDetails | null; rewrite: string; file: string };
+  display?: Display;
+  tooltip?: Tooltip;
+}
+
+type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" };
+
+let nextTooltip = 0;
+
+function reduce(state: State, action: Action): State {
+  switch (action.kind) {
+    case "styles":
+      return { ...state, styles: action.styles, tooltip: undefined };
+    case "goals":
+      return { ...state, view: action, tooltip: undefined };
+    case "display":
+      return { ...state, display: action.display, tooltip: undefined };
+    case "hover":
+      return { ...state, tooltip: action.tooltip };
+    case "leave":
+      return { ...state, tooltip: undefined };
+    case "description":
+      return state.tooltip?.id === action.id ? { ...state, tooltip: { ...state.tooltip, info: action.info } } : state;
+  }
+}
+
+const goalActions: [string, string][] = [
+  ["give", "Give"],
+  ["refine", "Refine"],
+  ["makeCase", "Case split"],
+  ["auto", "Auto"],
+  ["elaborateGive", "Elaborate"],
+  ["compute", "Normalise"],
+  ["infer", "Infer"],
+  ["helperFunction", "Helper"],
+];
+
+function styleOf(styles: Record<string, Style>, segment: Segment): Record<string, string> {
+  if (!segment.type) return {};
+  const style = (segment.modifiers ?? []).map((m) => styles[`${segment.type}.${m}`]).find((s) => s) ?? styles[segment.type];
+  if (!style) return {};
+  return {
+    ...(style.colour ? { color: style.colour } : {}),
+    ...(style.italic ? { fontStyle: "italic" } : {}),
+    ...(style.bold ? { fontWeight: "bold" } : {}),
+  };
+}
+
+type Dispatch = (action: Action) => void;
+
+function Segments({ segments, styles, dispatch }: { segments: Segment[]; styles: Record<string, Style>; dispatch: Dispatch }) {
+  let afterHeading = false;
+  return (
+    <>
+      {segments.map((segment, i) => {
+        if (segment.role === "heading") {
+          afterHeading = true;
+          return (
+            <span key={i} class="heading">
+              {segment.text}
+            </span>
+          );
+        }
+        const text = afterHeading ? segment.text.replace(/^\n/, "") : segment.text;
+        afterHeading = false;
+        if (segment.role === "label")
+          return (
+            <span key={i} class="dim">
+              {text}
+            </span>
+          );
+        const definition = segment.definition;
+        if (!definition)
+          return (
+            <span key={i} style={styleOf(styles, segment)}>
+              {text}
+            </span>
+          );
+        return (
+          <span
+            key={i}
+            class="name"
+            style={styleOf(styles, segment)}
+            onClick={() => vscode.postMessage({ kind: "open", file: definition.file, offset: definition.offset })}
+            onMouseEnter={(e) => {
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const id = ++nextTooltip;
+              dispatch({ kind: "hover", tooltip: { id, left: Math.max(4, rect.left), top: rect.bottom + 4 } });
+              vscode.postMessage({ kind: "describe", id, module: definition.module, offset: definition.offset });
+            }}
+            onMouseLeave={() => dispatch({ kind: "leave" })}
+          >
+            {text}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+function Response({ response, styles, dispatch }: { response: AgdaResponse; styles: Record<string, Style>; dispatch: Dispatch }) {
+  if (response.rendered)
+    return (
+      <pre>
+        <Segments segments={response.rendered.segments} styles={styles} dispatch={dispatch} />
+      </pre>
+    );
+  if (response.kind === "RunningInfo") return <pre class="dim">{response.message}</pre>;
+  if (response.kind === "Mimer") return <pre>{response.solution ? `Solution: ${response.solution}` : "No solution found."}</pre>;
+  return <pre>{JSON.stringify(response.info ?? response)}</pre>;
+}
+
+function GoalSection({ view, styles, dispatch }: { view: NonNullable<State["view"]>; styles: Record<string, Style>; dispatch: Dispatch }) {
+  const { goals, goal } = view;
+  if (goal?.error) return <pre class="error">{goal.error}</pre>;
+  if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
+  return (
+    <>
+      <pre class="hole">?{goal.goal}</pre>
+      {goal.responses.length ? (
+        goal.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
+      ) : (
+        <p class="empty">Nothing to show.</p>
+      )}
+      <div class="actions">
+        {goalActions.map(([name, label]) => (
+          <button key={name} onClick={() => vscode.postMessage({ kind: "command", name })}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function GoalList({ goals, styles, dispatch }: { goals: Goals; styles: Record<string, Style>; dispatch: Dispatch }) {
+  if (!goals.goals.length) return <p class="empty">None.</p>;
+  const all = goals.info?.rendered;
+  return (
+    <>
+      {all ? (
+        <pre>
+          <Segments segments={all.segments} styles={styles} dispatch={dispatch} />
+        </pre>
+      ) : null}
+      <ul>
+        {goals.goals.map((g) => (
+          <li key={g.id} class={`goal${g.id === goals.current ? " current" : ""}`} onClick={() => vscode.postMessage({ kind: "reveal", id: g.id })}>
+            <span class="hole">?{g.id}</span> {all ? <span class="dim">line {g.range.start.line + 1}</span> : `: ${g.type}`}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function Problems({ goals }: { goals: Goals }) {
+  const diagnostics = goals.diagnostics ?? [];
+  if (!diagnostics.length) return null;
+  return (
+    <>
+      <h3>Errors and warnings</h3>
+      {diagnostics.map((d, i) => (
+        <pre key={i} class={d.severity === "SevError" ? "error" : "warning"}>
+          {(d.range ? `${d.range.start.line + 1}:${d.range.start.character + 1} ` : "") + d.message}
+        </pre>
+      ))}
+    </>
+  );
+}
+
+function Output({ display, styles, dispatch }: { display: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
+  switch (display.kind) {
+    case "Failure":
+      return (
+        <>
+          <h3>Output</h3>
+          <pre class="error">{display.message}</pre>
+        </>
+      );
+    case "Loaded":
+      return (
+        <>
+          <h3>Output</h3>
+          <pre class={display.loaded ? "dim" : "error"}>{display.loaded ? "Checked." : "The document has errors."}</pre>
+        </>
+      );
+    case "Responses": {
+      const title = display.responses.find((r) => r.rendered)?.rendered?.title ?? display.command;
+      return (
+        <>
+          <h3>{title}</h3>
+          {display.responses.length ? (
+            display.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
+          ) : (
+            <pre class="dim">{display.edited ? "Done." : "Agda had nothing to show."}</pre>
+          )}
+        </>
+      );
+    }
+  }
+}
+
+function Panel() {
+  const [state, dispatch] = useReducer(reduce, { styles: {} });
+
+  useEffect(() => {
+    const listener = ({ data }: MessageEvent<Incoming>) => dispatch(data);
+    window.addEventListener("message", listener);
+    vscode.postMessage({ kind: "ready" });
+    return () => window.removeEventListener("message", listener);
+  }, []);
+
+  const view = state.view;
+  return (
+    <>
+      <header>
+        <span class={`status${view && !view.goals.loaded && !view.goals.checking ? " error" : ""}`}>
+          {view ? view.file + (view.goals.checking ? " · checking…" : view.goals.loaded ? " · checked" : " · has errors") : ""}
+        </span>
+        <select title="Normalisation" value={view?.rewrite} onChange={(e) => vscode.postMessage({ kind: "rewrite", value: (e.currentTarget as HTMLSelectElement).value })}>
+          <option value="AsIs">As is</option>
+          <option value="Instantiated">Instantiated</option>
+          <option value="HeadNormal">Head normal</option>
+          <option value="Simplified">Simplified</option>
+          <option value="Normalised">Normalised</option>
+        </select>
+      </header>
+      <h3>Goal</h3>
+      {view ? <GoalSection view={view} styles={state.styles} dispatch={dispatch} /> : <p class="empty">No Agda file.</p>}
+      <h3>Goals</h3>
+      {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
+      {view ? <Problems goals={view.goals} /> : null}
+      {state.display ? <Output display={state.display} styles={state.styles} dispatch={dispatch} /> : null}
+      {state.tooltip ? (
+        <div class="tooltip" style={{ left: `${state.tooltip.left}px`, top: `${state.tooltip.top}px` }}>
+          {state.tooltip.info === undefined ? "…" : state.tooltip.info ? `${state.tooltip.info.name} : ${state.tooltip.info.type}\n${state.tooltip.info.kind}` : "No information."}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+render(<Panel />, document.body);

@@ -6,10 +6,13 @@
       "es2022",
       "dom"
     ],
-    "outDir": "out/webview",
     "rootDir": "src/webview",
     "strict": true,
-    "types": []
+    "types": [],
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "moduleResolution": "bundler"
   },
   "include": [
     "src/webview"

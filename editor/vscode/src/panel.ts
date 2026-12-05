@@ -166,18 +166,6 @@ function page(webview: vscode.Webview, extensionUri: vscode.Uri): string {
 <link rel="stylesheet" href="${style}">
 </head>
 <body>
-<header><span id="status" class="status"></span><select id="rewrite" title="Normalisation">
-  <option value="AsIs">As is</option><option value="Instantiated">Instantiated</option><option value="HeadNormal">Head normal</option><option value="Simplified">Simplified</option><option value="Normalised">Normalised</option>
-</select></header>
-<h3>Goal</h3>
-<div id="goal"><p class="empty">The cursor is not in a goal.</p></div>
-<div class="actions" id="actions"></div>
-<h3>Goals</h3>
-<ul id="goals"></ul>
-<div id="problems"></div>
-<h3 id="outputTitle" hidden>Output</h3>
-<div id="output"></div>
-<div id="tooltip"></div>
 <script type="module" src="${script}"></script>
 </body>
 </html>`;

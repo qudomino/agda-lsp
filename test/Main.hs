@@ -367,6 +367,40 @@ tests root =
         text <- documentContents doc
         h <- getHover doc (positionOf "k → suc k" text)
         liftIO $ assertBool (show (hoverText h)) ("k : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "an edit cancels a hover's type probe instead of waiting behind it" $ session root do
+        stamp <- liftIO getCurrentTime
+        liftIO . TIO.writeFile (root </> "Probe.agda") . T.unlines $
+          [ "module Probe where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , "open import Agda.Builtin.Equality"
+          , ""
+          , "fib : Nat → Nat"
+          , "fib zero = zero"
+          , "fib (suc zero) = suc zero"
+          , "fib (suc (suc n)) = fib n + fib (suc n)"
+          , ""
+          , "slow : fib 32 ≡ 2178309"
+          , "slow = refl"
+          , ""
+          , "twice : (Nat → Nat) → Nat → Nat"
+          , "twice f n = f (f n)"
+          , ""
+          , "four : Nat"
+          , "four = twice (λ k → suc k) 2"
+          , ""
+          , "-- " <> T.pack (show stamp)
+          ]
+        doc <- openDoc "Probe.agda" agda
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        text <- documentContents doc
+        rid <- sendRequest SMethod_TextDocumentHover (HoverParams doc (positionOf "k → suc k" text) Nothing)
+        liftIO (threadDelay 300000)
+        t0 <- liftIO getCurrentTime
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "\n"))]
+        _ <- skipManyTill anyMessage (responseForId SMethod_TextDocumentHover rid)
+        t1 <- liftIO getCurrentTime
+        liftIO $ assertBool ("the hover was answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 1)
     , testCase "hover shows the type of a module parameter" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

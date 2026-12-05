@@ -21,10 +21,10 @@ import AgdaLsp.Commands
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.Async (Async, async, cancel, waitCatch, withAsync)
+import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
-import Control.Exception (SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, toException, try)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
@@ -66,6 +66,7 @@ data Server = Server
   , srvGoalInfo :: TVar (M.Map NormalizedUri J.Value)
   , srvChecks :: TVar (M.Map NormalizedUri (Async ()))
   , srvCommands :: TVar (S.Set (Async ()))
+  , srvJobs :: TVar (M.Map T.Text (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
@@ -77,7 +78,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -255,12 +256,12 @@ handlers srv =
             checking <- liftIO (M.member (toNormalizedUri uri) <$> readTVarIO (srvChecks srv))
             case (found, rw, uriToFilePath uri) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
-                outcome <- liftIO . try . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+                outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
                   encodeDisplayed =<< takeResponses (srvSession srv)
-                let info = case outcome :: Either SomeException [J.Value] of
-                      Right (v : _) -> Just v
+                let info = case outcome :: Maybe (Either SomeException [J.Value]) of
+                      Just (Right (v : _)) -> Just v
                       _ -> Nothing
                     types = M.fromList (maybe [] goalTypesOf info)
                     retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types} | g <- snapGoals s]}
@@ -281,8 +282,8 @@ handlers srv =
             case (known, uriToFilePath uri) of
               (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= niType n, "kind" .= niKind n]))
               ([], Just file) -> do
-                found <- liftIO (try (inDocument (srvSession srv) file (lift (nameAt m off))))
-                respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) found))
+                found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt m off)))))
+                respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) (fromMaybe (Right Nothing) found)))
               _ -> respond (Right J.Null)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) \req respond ->
         case J.parseEither (J.withObject "agda/hover" \o -> (,) <$> (o J..: "textDocument" >>= (J..: "uri")) <*> o J..: "position") (req ^. L.params) of
@@ -328,6 +329,8 @@ schedule srv now nuri = do
       threadDelay (delay * 1000)
       runLspT env (check srv nuri)
     previous <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.insert nuri a checks))
+    jobs <- atomically (swapTVar (srvJobs srv) M.empty)
+    mapM_ (forkIO . cancel) jobs
     mapM_ cancel previous
     putMVar start ()
     void . forkIO $ do
@@ -379,11 +382,14 @@ closed srv uri = do
   let nuri = toNormalizedUri uri
   liftIO do
     running <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
+    jobs <- atomically (swapTVar (srvJobs srv) M.empty)
     mapM_ cancel running
+    mapM_ cancel jobs
     atomically do
       modifyTVar' (srvSnapshots srv) (M.delete nuri)
       modifyTVar' (srvGoalInfo srv) (M.delete nuri)
       modifyTVar' (srvGood srv) (M.delete nuri)
+      modifyTVar' (srvProbes srv) (M.filterWithKey \(u, _, _) _ -> u /= nuri)
     mapM_ (forget (srvSession srv)) (uriToFilePath uri)
   publish uri Nothing []
 
@@ -421,6 +427,7 @@ check srv nuri = do
             when (snapLoaded snap) (modifyTVar' (srvGood srv) (M.insert nuri snap))
             modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
             modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
+            modifyTVar' (srvProbes srv) (M.filterWithKey \(u, v, _) _ -> u /= nuri || v >= version)
           pure newer
         unless superseded $ publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
         sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "loaded" .= snapLoaded snap])
@@ -562,13 +569,14 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
         name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
         uses = [u | u <- IM.elems (snapTokens s), tokDef u == Just site, not (tokHere u)]
     cached <- liftIO (M.lookup key <$> readTVarIO (srvProbes srv))
+    pending <- liftIO (M.member (toNormalizedUri uri) <$> readTVarIO (srvChecks srv))
     case (cached, if tokHere t then take 1 uses else [t]) of
       (Just ty, _) -> pure ty
-      (Nothing, u : _) -> do
+      (Nothing, u : _) | not pending -> do
         args <- cfgAgdaArgs <$> getConfig
         let text = indexedText (snapText s)
             probe = T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text
-        found <- liftIO . try . inDocument (srvSession srv) file . localStateCommandM $ do
+        found <- liftIO . latest srv "probe" . synchronous . inDocument (srvSession srv) file . localStateCommandM $ do
           r <- loadText args file probe
           case r of
             Left _ -> pure Nothing
@@ -580,9 +588,12 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
               case hits of
                 ii : _ -> lookup name . reverse <$> goalContext plainly ii
                 [] -> pure Nothing
-        let ty = either (\(_ :: SomeException) -> Nothing) id found
-        liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert key ty)))
-        pure ty
+        case found of
+          Nothing -> pure Nothing
+          Just outcome -> do
+            let ty = either (\(_ :: SomeException) -> Nothing) id outcome
+            liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert key ty)))
+            pure ty
       _ -> pure Nothing
   _ -> pure Nothing
   where
@@ -972,10 +983,28 @@ runInBackground srv act = do
   putMVar start ()
   waitCatch a <* atomically (modifyTVar' (srvCommands srv) (S.delete (void a)))
 
+-- | Runs session work as the latest job of its kind: a newer job of the
+--   same kind, or a check, cancels it, and then the result is 'Nothing'.
+latest :: Server -> T.Text -> IO a -> IO (Maybe a)
+latest srv kind act = do
+  start <- newEmptyMVar
+  a <- async (takeMVar start >> act)
+  previous <- atomically (stateTVar (srvJobs srv) \jobs -> (M.lookup kind jobs, M.insert kind (void a) jobs))
+  mapM_ cancel previous
+  putMVar start ()
+  outcome <- waitCatch a
+  atomically (modifyTVar' (srvJobs srv) (M.update (\b -> if b == void a then Nothing else Just b) kind))
+  case outcome of
+    Left e | Just AsyncCancelled <- fromException e -> pure Nothing
+    Left e -> throwIO e
+    Right x -> pure (Just x)
+
 abort :: Server -> Lsp ()
 abort srv = liftIO do
   commands <- atomically (swapTVar (srvCommands srv) S.empty)
   checks <- atomically (swapTVar (srvChecks srv) M.empty)
+  jobs <- atomically (swapTVar (srvJobs srv) M.empty)
+  mapM_ cancel jobs
   mapM_ cancel commands
   mapM_ cancel checks
 
@@ -1032,7 +1061,7 @@ goalDetails srv uri pos rw = do
     (Just s, Just file)
       | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
-          outcome <- liftIO . try . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+          outcome <- liftIO . fmap (fromMaybe (Left (toException AsyncCancelled))) . latest srv "goal" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
             _ <- takeResponses (srvSession srv)
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)

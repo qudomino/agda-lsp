@@ -67,6 +67,7 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Foldable qualified as F
 import Data.Int (Int32)
 
 data DefSite = DefSite {dsModule :: T.Text, dsFile :: Maybe FilePath, dsPos :: Int}
@@ -137,6 +138,7 @@ data Snapshot = Snapshot
   , snapModuleParams :: [(T.Text, T.Text)]
   , snapLastGood :: Bool
   , snapRendered :: M.Map T.Text [J.Value]
+  , snapExported :: Maybe (Set.Set (T.Text, Int))
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
@@ -275,7 +277,31 @@ takeSnapshot file version text result goalTypes = do
         , snapModuleParams = moduleParams
         , snapLastGood = False
         , snapRendered = M.map (segmentsJSON modules kinds) docs
+        , snapExported = Just (exportedSites (iModuleName iface) inside)
         }
+
+-- | The binding sites of the names other modules can use: those the
+--   top-level module exports, and, recursively, those of its submodules
+--   that it exports (named modules, and the modules of data types and
+--   records).
+exportedSites :: A.ModuleName -> ScopeInfo -> Set.Set (T.Text, Int)
+exportedSites top scope = go Set.empty [top]
+  where
+    modules = scope ^. scopeModules
+    go _ [] = Set.empty
+    go seen (m : rest)
+      | Set.member m seen = go seen rest
+      | otherwise = case M.lookup m modules of
+          Nothing -> go (Set.insert m seen) rest
+          Just sc ->
+            let names = [anameName a | as <- M.elems (exportedNamesInScope sc :: NamesInScope), a <- F.toList as]
+                subs = [amodName a | as <- M.elems (exportedNamesInScope sc :: ModulesInScope), a <- F.toList as, amodName a `A.isLtChildModuleOf` top]
+             in Set.fromList (mapMaybe site names) <> go (Set.insert m seen) (subs <> rest)
+    site q = do
+      let r = A.nameBindingSite (A.qnameName q)
+      st <- P.rStart r
+      m <- P.rangeModule r
+      Just (T.pack (prettyShow m), fromIntegral (P.posPos st))
 
 type Record = Doc -> TCM T.Text
 
@@ -388,6 +414,7 @@ failedSnapshot file version text err shown previous = do
       , snapModuleParams = maybe [] snapModuleParams previous
       , snapLastGood = False
       , snapRendered = maybe M.empty snapRendered previous
+      , snapExported = snapExported =<< previous
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)

@@ -508,6 +508,43 @@ tests root =
         liftIO do
           assertBool (T.unpack after) ("suc k + n = suc (k + n)" `T.isInfixOf` after)
           assertBool (show (refused ^. L.result)) ("Left" `isPrefixOf` show (refused ^. L.result))
+    , testCase "rename is offered exactly for names other modules cannot use" $ session root do
+        liftIO . TIO.writeFile (root </> "Renames.agda") . T.unlines $
+          [ "module Renames where"
+          , ""
+          , "data D : Set where"
+          , "  c : D"
+          , ""
+          , "module Inner where"
+          , "  g : D"
+          , "  g = c"
+          , ""
+          , "private"
+          , "  hidden : D"
+          , "  hidden = c"
+          , ""
+          , "f : D"
+          , "f = helper"
+          , "  where"
+          , "  helper : D"
+          , "  helper = hidden"
+          ]
+        (doc, _) <- openChecked "Renames.agda"
+        text <- documentContents doc
+        let offered needle = do
+              r <- request SMethod_TextDocumentPrepareRename (PrepareRenameParams doc (positionOf needle text) Nothing)
+              pure (either (const False) (const True) (r ^. L.result))
+        constructor <- offered "c : D"
+        inner <- offered "g : D"
+        private <- offered "hidden : D"
+        local <- offered "helper : D"
+        top <- offered "f : D"
+        liftIO do
+          assertEqual "constructor" False constructor
+          assertEqual "definition in a named module" False inner
+          assertEqual "private definition" True private
+          assertEqual "where definition" True local
+          assertEqual "top-level definition" False top
     , testCase "typing inside a hole moves the goals without checking again" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

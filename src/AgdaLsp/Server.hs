@@ -798,18 +798,11 @@ renameTarget :: Snapshot -> Int -> Maybe (Snapshot, Token)
 renameTarget s off = do
   t <- tokenAt s off
   site <- tokDef t
-  let local = case tokAspect t of
+  let definedHere = any (\o -> tokDef o == Just site && tokHere o) (IM.elems (snapTokens s))
+      local = case tokAspect t of
         Just (Asp.Name (Just Asp.Bound) _) -> True
-        _ -> any (\o -> tokDef o == Just site && tokHere o && isPrivateOrWhere o) (IM.elems (snapTokens s))
+        _ -> definedHere && maybe False (not . Set.member (dsModule site, dsPos site)) (snapExported s)
   if local then Just (s, t) else Nothing
-  where
-    isPrivateOrWhere o =
-      let ti = snapText s
-          Position l _ = offsetToPosition ti (tokFrom o)
-          above = [T.strip (lineText ti k) | k <- reverse [0 .. fromIntegral l - 1]]
-          indent = T.length (T.takeWhile (== ' ') (lineText ti (fromIntegral l)))
-          enclosing = take 1 [x | (k, x) <- zip (reverse [0 .. fromIntegral l - 1]) above, not (T.null x), T.length (T.takeWhile (== ' ') (lineText ti k)) < indent]
-       in indent > 0 && any (`elem` ["where", "private"]) (concatMap T.words enclosing)
 
 documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
 documentSymbol s sym =

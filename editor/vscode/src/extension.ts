@@ -224,6 +224,13 @@ const clientOptions: LanguageClientOptions = {
   synchronize: { configurationSection: "agda-lsp" },
 };
 
+clientOptions.middleware!.workspace = {
+  didChangeConfiguration: async (sections, next) => {
+    if (restarting > 0 || !client?.isRunning()) return;
+    await next(sections).catch(() => undefined);
+  },
+};
+
 let watched: string | undefined;
 
 function watchServer(binary: string): void {
@@ -287,10 +294,21 @@ async function stop(): Promise<void> {
 
 const lifecycle = new Lifecycle();
 
-const restart = lifecycle.coalesced(async () => {
+const restartOnce = lifecycle.coalesced(async () => {
   await stop();
   await start();
 });
+
+let restarting = 0;
+
+async function restart(): Promise<void> {
+  restarting++;
+  try {
+    await restartOnce();
+  } finally {
+    restarting--;
+  }
+}
 
 function agdaEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;

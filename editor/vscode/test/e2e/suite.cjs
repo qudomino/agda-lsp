@@ -26,10 +26,18 @@ function positionOf(document, needle, extra = 0) {
   return document.positionAt(index + extra);
 }
 
-async function hoverText(document, position) {
+async function hoverMarkup(document, position) {
   const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", document.uri, position);
   return hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
 }
+
+const shownText = (markup) => markup.replace(/<br>/g, "\n").replace(/<[^>]+>/g, "").replace(/\\(.)/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+async function hoverText(document, position) {
+  return shownText(await hoverMarkup(document, position));
+}
+
+const segmentText = (segments) => segments.map((s) => (s.table ? s.table.map((row) => row.map(segmentText).join(" ")).join("\n") : s.text)).join("");
 
 async function open(name) {
   const document = await vscode.workspace.openTextDocument(path.join(workspace, name));
@@ -67,9 +75,9 @@ exports.run = async function () {
   });
 
   await check("hover gives the type of a name, coloured", async () => {
-    const text = await waitFor("hover", () => hoverText(goals, positionOf(goals, "ℕ → ℕ")));
-    assert.match(text, /Set/);
-    assert.match(text, /<span style="color:#[0-9a-fA-F]+;">/);
+    const markup = await waitFor("hover", () => hoverMarkup(goals, positionOf(goals, "ℕ → ℕ")));
+    assert.match(shownText(markup), /Set/);
+    assert.match(markup, /<span style="color:#[0-9a-fA-F]+;">/);
   });
 
   await check("the panel shows the goal under the cursor with its context", async () => {
@@ -85,7 +93,7 @@ exports.run = async function () {
       const s = await api.refreshPanel();
       return s && s.goal && s.goal.responses ? s : undefined;
     });
-    const text = shown.goal.responses.flatMap((r) => (r.rendered ? r.rendered.segments.map((s) => s.text) : [])).join("");
+    const text = shown.goal.responses.map((r) => (r.rendered ? segmentText(r.rendered.segments) : "")).join("");
     assert.match(text, /m : /);
     assert.ok(shown.goal.responses.some((r) => r.rendered && r.rendered.segments.some((s) => s.definition)), "names link to their definitions");
   });
@@ -119,6 +127,19 @@ exports.run = async function () {
       return t.includes("a₀ : A") ? t : undefined;
     });
     assert.match(text, /a₀ : A/);
+  });
+
+  await check("the outline and the folds come from Agda's declarations", async () => {
+    const symbols = await waitFor("symbols", async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", outline.uri);
+      return found && found.length ? found : undefined;
+    });
+    const names = symbols.flatMap(function flat(s) {
+      return [s.name, ...(s.children ?? []).flatMap(flat)];
+    });
+    for (const n of ["f", "R", "lam", "Params"]) assert.ok(names.includes(n), `${n} in ${JSON.stringify(names)}`);
+    const folds = await vscode.commands.executeCommand("vscode.executeFoldingRangeProvider", outline.uri);
+    assert.ok(folds.some((f) => f.start === positionOf(outline, "record R").line), JSON.stringify(folds));
   });
 
   const { document: unicode } = await open("Unicode.agda");

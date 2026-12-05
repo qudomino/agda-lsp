@@ -277,12 +277,14 @@ tests root =
         let published = concatMap publishedUri msgs
         liftIO $ assertBool (show published) (any ("Goals.agda" `T.isSuffixOf`) published && not (any ("Slow.agda" `T.isSuffixOf`) published))
     , testCase "a check reports Agda's progress, then that it is done" $ session root do
-        _ <- openDoc "Importer.agda" agda
+        stamp <- liftIO getCurrentTime
+        liftIO (TIO.writeFile (root </> "Progress.agda") ("module Progress where\n\nopen import Nat\n\n-- " <> T.pack (show stamp) <> "\n"))
+        _ <- openDoc "Progress.agda" agda
         msgs <- manyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
         let progress = [p | m <- msgs, let v = J.toJSON m, v ^? key "method" . _String == Just "agda/progress", Just p <- [v ^? key "params"]]
             messages = progress ^.. traverse . key "message" . _String
         liftIO do
-          assertBool (show messages) (any ("Checking Importer" `T.isInfixOf`) messages)
+          assertBool (show messages) (any ("Checking Progress" `T.isInfixOf`) messages)
           assertEqual (show progress) (Just True) (last progress ^? key "done" . _Bool)
     , testCase "unsaved text leaves the module's interface file as it was" $ session root do
         liftIO (TIO.writeFile (root </> "Iface.agda") "module Iface where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")

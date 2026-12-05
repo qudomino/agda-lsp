@@ -822,8 +822,6 @@ movedTo srv nuri version text s = do
   move <- moveSince srv nuri version text s
   pure (remapSnapshot move version text s)
 
--- | The move from a snapshot's text to a later version of its document's
---   text.
 moveSince :: Server -> NormalizedUri -> Int32 -> T.Text -> Snapshot -> IO Move
 moveSince srv nuri version text s = do
   edits <- M.lookup nuri <$> readTVarIO (srvEdits srv)
@@ -1078,11 +1076,9 @@ blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing N
 keywordItems :: [T.Text] -> [CompletionItem]
 keywordItems ks = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- ks]
 
--- | The text of a position's line before it.
 lineBefore :: Position -> TextIndex -> T.Text
 lineBefore pos@(Position l _) ti = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
 
--- | The part of a module name written so far after @import@.
 importedPrefix :: T.Text -> Maybe T.Text
 importedPrefix before = case reverse (T.words before) of
   "import" : _ | endsInSpace -> Just ""
@@ -1091,9 +1087,6 @@ importedPrefix before = case reverse (T.words before) of
   where
     endsInSpace = maybe False (isSpace . snd) (T.unsnoc before)
 
--- | The modules and directories of modules that can follow the qualifier of
---   a partly written module name, in the directories Agda looks for modules
---   in.
 moduleItems :: [FilePath] -> T.Text -> IO [CompletionItem]
 moduleItems dirs prefix = do
   let qualifier = map T.unpack (init (T.splitOn "." prefix))

@@ -21,10 +21,7 @@ const html = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&
 
 const markdownLiteral = (s: string) => s.replace(/[\\`*_{}[\]()#+\-.!|~]/g, "\\$&");
 
-/**
- * Agda code as Markdown with inline HTML: each segment in its theme style, its text taken literally, and a
- * segment naming a definition as a link to the address that `link` gives it.
- */
+/** Agda code as Markdown with inline HTML: each segment in its theme style, its text taken literally. */
 export function codeHtml(segments: HoverSegment[], palette: Record<string, SegmentStyle>, link?: (definition: Definition) => string): string {
   const styleOf = (segment: HoverSegment) =>
     segment.type ? ((segment.modifiers ?? []).map((m) => palette[`${segment.type}.${m}`]).find((x) => x) ?? palette[segment.type]) : undefined;

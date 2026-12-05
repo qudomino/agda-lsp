@@ -207,7 +207,6 @@ function styleOf(styles: Record<string, Style>, segment: Segment): Record<string
 
 type Dispatch = (action: Action) => void;
 
-/** A place in a file as Agda prints it: 1-based lines and columns, the columns counted in code points. */
 interface Place {
   file: string;
   line: number;

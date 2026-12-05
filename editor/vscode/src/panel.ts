@@ -35,7 +35,6 @@ export function isAgda(document: vscode.TextDocument | undefined): boolean {
   return document !== undefined && agdaLanguages.includes(document.languageId);
 }
 
-/** Opens the current place of a definition that a document's snapshot names. */
 export async function openDefinition(c: LanguageClient, from: vscode.Uri, definition: { file: string; module: string; offset: number }): Promise<void> {
   const location = await c
     .sendRequest<{ uri: string; range: Range } | null>("agda/location", { uri: c.code2ProtocolConverter.asUri(from), ...definition })

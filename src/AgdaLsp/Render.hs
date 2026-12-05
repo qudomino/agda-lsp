@@ -258,8 +258,6 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
              ]
 
--- | A name's segments, the last part of it linked to its definition, given
---   as its file, offset and module.
 nameSegments :: M.Map T.Text FilePath -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
 nameSegments modules aspect definition t =
   let (qualifiers, name) = qualified modules t
@@ -268,8 +266,6 @@ nameSegments modules aspect definition t =
 definitionOf :: Maybe (FilePath, Int, T.Text) -> [(J.Key, J.Value)]
 definitionOf definition = ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]]
 
--- | The module parts of a qualified name, each that names a module Agda
---   has loaded linked to the start of its file, and the last part.
 qualified :: M.Map T.Text FilePath -> T.Text -> ([J.Value], T.Text)
 qualified modules t = case T.splitOn "." t of
   parts@(_ : _ : _) | not (any T.null parts) ->

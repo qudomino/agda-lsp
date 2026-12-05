@@ -220,11 +220,6 @@ remapSnapshot move version text s =
       (a, b) <- range (symFrom sym, symTo sym)
       Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
 
--- | A snapshot of a failed check completed by the last successful one,
---   moved onto the same text: its goals, and the names, outline and
---   variables Agda did not reach before the error. A token keeps what the
---   failed check found for it, and takes the definition site and aspect of
---   the successful check's token at the same place when it has none.
 withLastGood :: Snapshot -> Snapshot -> Snapshot
 withLastGood good failed =
   failed
@@ -510,8 +505,6 @@ failedSnapshot file version text err shown previous = do
       , snapIncludeDirs = if null includeDirs then maybe [] snapIncludeDirs previous else includeDirs
       }
 
--- | The directories Agda looks for modules in: those of the file's
---   libraries and their dependencies, and Agda's primitive modules.
 includeDirectories :: TCM [FilePath]
 includeDirectories = map filePath . optAbsoluteIncludePaths <$> commandLineOptions
 

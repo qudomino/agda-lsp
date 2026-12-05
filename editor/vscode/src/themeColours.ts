@@ -113,7 +113,8 @@ async function activeTheme(): Promise<{ tokenColors: TokenColorRule[]; semantic:
 
 function semanticStyle(rules: Record<string, SemanticRuleValue>, selector: string): Style | undefined {
   const [type, modifier] = selector.split(".");
-  const keys = modifier ? [selector, `*.${modifier}`] : [type];
+  const plain = modifier ? [selector, `*.${modifier}`] : [type];
+  const keys = [...plain.map((k) => `${k}:agda`), ...plain];
   for (const key of keys) {
     const value = rules[key];
     if (typeof value === "string") return { colour: value };

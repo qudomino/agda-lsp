@@ -41,7 +41,6 @@ import Control.Concurrent.MVar
 import Control.Concurrent.STM (newTChanIO, newTVarIO)
 import Control.Exception (IOException, bracket_, finally, onException, try)
 import Control.Monad (when)
-import Control.Monad.Except (throwError)
 import Data.ByteString qualified as BS
 import Data.Text.Encoding qualified as TE
 import AgdaLsp.Text (agdaText)
@@ -54,7 +53,9 @@ import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
-import System.Directory (doesFileExist, getModificationTime, removeFile)
+import System.Directory (doesFileExist, getModificationTime, removeFile, renameFile)
+import System.FilePath (takeDirectory, takeFileName)
+import System.IO (hClose, openBinaryTempFile)
 
 data Session = Session
   { sesLock :: MVar ()
@@ -160,6 +161,11 @@ loadText args file text = do
       exists <- doesFileExist f
       if exists then getModificationTime f else getClockTime
 
+-- | Runs the action, and then the finaliser however it ends: with a result,
+--   an Agda error, or an exception such as the cancellation of a check.
+afterwards :: TCM a -> IO () -> TCM a
+afterwards m finaliser = TCM \r e -> unTCM m r e `finally` finaliser
+
 checkText :: [String] -> AbsolutePath -> CommandLineOptions -> T.Text -> TCM (TopLevelModuleName, CheckResult)
 checkText args fp opts0 editorText = do
   sf <- srcFromPath fp
@@ -167,14 +173,18 @@ checkText args fp opts0 editorText = do
   onDisk <- liftIO (either (const Nothing) (either (const Nothing) (Just . agdaText) . TE.decodeUtf8') <$> (try (BS.readFile (filePath fp)) :: IO (Either IOException BS.ByteString)))
   previous <- liftIO (readIfPresent iface)
   let text = agdaText editorText
-      restore = when (onDisk /= Just text) (liftIO (putBack iface previous))
-  (check sf `catchError` \e -> restore >> throwError e) <* restore
+      restore = when (onDisk /= Just text) (putBack iface previous)
+  check sf `afterwards` restore
   where
     readIfPresent f = do
       exists <- doesFileExist f
       if exists then Just <$> BS.readFile f else pure Nothing
     putBack f = \case
-      Just bytes -> BS.writeFile f bytes
+      Just bytes -> do
+        (temporary, h) <- openBinaryTempFile (takeDirectory f) (takeFileName f)
+        BS.hPut h bytes
+        hClose h
+        renameFile temporary f
       Nothing -> do
         exists <- doesFileExist f
         when exists (removeFile f)

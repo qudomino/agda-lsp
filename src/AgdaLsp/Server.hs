@@ -339,6 +339,9 @@ handlers srv =
               Just s -> definitionLocation srv s (fromMaybe site known)
               Nothing -> siteLocation srv Nothing False site
             respond (Right (maybe J.Null J.toJSON location))
+    , requestHandler SMethod_Shutdown \_ respond -> do
+        abort srv
+        respond (Right Null)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
         abort srv
         respond (Right J.Null)

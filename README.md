@@ -177,6 +177,9 @@ chosen in the panel. A key binding can pass another one to a command:
   for the commands.
 - `agda-lsp.decorations.hidden`: kinds of decorations not to show.
 - `agda-lsp.keybindings`: the Emacs mode's key chords.
+- `agda-lsp.panel.followEditor`: close the secondary side bar when a non-Agda
+  editor becomes active while the goals panel is showing, and open the panel
+  again when an Agda editor becomes active (on by default).
 
 ## Limitations
 

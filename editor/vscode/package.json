@@ -109,6 +109,11 @@
           "default": "GHC",
           "markdownDescription": "The backend *Compile* uses: `GHC`, `GHCNoMain`, `JS`, `LaTeX`, `QuickLaTeX`, `HTML`."
         },
+        "agda-lsp.panel.followEditor": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Close the secondary side bar when a non-Agda editor becomes active while the goals panel is showing, and open the panel again when an Agda editor becomes active."
+        },
         "agda-lsp.keybindings": {
           "type": "boolean",
           "default": true,

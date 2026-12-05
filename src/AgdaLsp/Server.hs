@@ -50,7 +50,7 @@ import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
 import System.Directory (doesFileExist, withCurrentDirectory)
-import System.FilePath (takeDirectory)
+import System.FilePath (takeDirectory, takeFileName)
 import System.Timeout (timeout)
 
 data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
@@ -194,6 +194,58 @@ handlers srv =
             Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
             Right (uri, pos, r) -> inBackground (runCommand srv uri pos r >>= respond . Right . InL)
           _ -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) "expected agda.run with one argument" Nothing))
+    , requestHandler SMethod_TextDocumentInlayHint \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+          respond . Right . InL $ case found of
+            Nothing -> []
+            Just s ->
+              [ InlayHint (offsetToPosition (snapText s) (goalTo g)) (InL ("?" <> T.pack (show (goalId g)))) Nothing Nothing Nothing (Just True) Nothing Nothing
+              | g <- snapGoals s
+              ]
+    , requestHandler SMethod_TextDocumentFoldingRange \req respond ->
+        fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
+          respond . Right . InL $ maybe [] foldingRanges found
+    , requestHandler SMethod_TextDocumentDocumentHighlight \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+          respond . Right . InL $ case found of
+            Nothing -> []
+            Just s -> case tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef of
+              Nothing -> []
+              Just site ->
+                [ DocumentHighlight (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t)) (Just (if tokHere t then DocumentHighlightKind_Write else DocumentHighlightKind_Read))
+                | t <- IM.elems (snapTokens s)
+                , tokDef t == Just site
+                ]
+    , requestHandler SMethod_WorkspaceSymbol \req respond -> do
+        snaps <- liftIO (readTVarIO (srvSnapshots srv))
+        let query = T.toLower (req ^. L.params . L.query)
+            flat sym = sym : concatMap flat (symChildren sym)
+        respond . Right . InL $
+          [ SymbolInformation (symName sym) (symbolKind (symKind sym)) Nothing Nothing Nothing (Location (fromNormalizedUri u) (rangeOfOffsets (snapText s) (symFrom sym) (symTo sym)))
+          | (u, s) <- M.toList snaps
+          , sym <- concatMap flat (snapSymbols s)
+          , query `T.isInfixOf` T.toLower (symName sym)
+          ]
+    , requestHandler SMethod_TextDocumentPrepareRename \req respond -> do
+        let p = req ^. L.params
+        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+          respond $ case found >>= \s -> renameTarget s (positionToOffset (snapText s) (p ^. L.position)) of
+            Just (s, t) -> Right (InL (PrepareRenameResult (InL (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t)))))
+            Nothing -> Left (TResponseError (InL LSPErrorCodes_RequestFailed) "only names that cannot be used outside this file can be renamed: bound variables, and private or where definitions" Nothing)
+    , requestHandler SMethod_TextDocumentRename \req respond -> do
+        let p = req ^. L.params
+            uri = p ^. L.textDocument . L.uri
+        fromSnapshot srv uri \found ->
+          respond $ case found >>= \s -> renameTarget s (positionToOffset (snapText s) (p ^. L.position)) of
+            Just (s, t) ->
+              Right . InL $
+                WorkspaceEdit
+                  Nothing
+                  (Just [InL (TextDocumentEdit (OptionalVersionedTextDocumentIdentifier uri (InL (snapVersion s))) [InL (TextEdit (rangeOfOffsets (snapText s) (tokFrom o) (tokTo o)) (p ^. L.newName)) | o <- IM.elems (snapTokens s), tokDef o == tokDef t])])
+                  Nothing
+            Nothing -> Left (TResponseError (InL LSPErrorCodes_RequestFailed) "only names that cannot be used outside this file can be renamed: bound variables, and private or where definitions" Nothing)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
         case J.parseEither goalsParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -278,7 +330,7 @@ check srv nuri = do
     env <- getLspEnv
     let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
     args <- cfgAgdaArgs <$> getConfig
-    result <- liftIO $ case previous of
+    result <- withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \_ -> liftIO $ case previous of
       Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) args file version text previous)
       Just _ -> synchronous (checkText (srvSession srv) args file version text previous)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
@@ -512,12 +564,55 @@ siteLocation srv site = case dsFile site of
         if exists then Just . indexText <$> T.readFile file else pure Nothing
     pure (fmap (\t -> let p = offsetToPosition t (dsPos site) in Location uri (Range p p)) ti)
 
+foldingRanges :: Snapshot -> [FoldingRange]
+foldingRanges s =
+  [ FoldingRange (fromIntegral (lineOf (symFrom sym))) Nothing (fromIntegral end) Nothing Nothing Nothing
+  | sym <- concatMap flat (snapSymbols s)
+  , let end = declarationEnd (lineOf (symFrom sym))
+  , end > lineOf (symFrom sym)
+  ]
+    <> [ FoldingRange (fromIntegral l1) Nothing (fromIntegral l2) Nothing (Just FoldingRangeKind_Comment) Nothing
+       | t <- IM.elems (snapTokens s)
+       , tokAspect t == Just Asp.Comment
+       , let l1 = lineOf (tokFrom t)
+             l2 = lineOf (max (tokFrom t) (tokTo t - 1))
+       , l2 > l1
+       ]
+  where
+    ti = snapText s
+    flat sym = sym : concatMap flat (symChildren sym)
+    lineOf off = case offsetToPosition ti off of Position l _ -> fromIntegral l :: Int
+    indentOf l = T.length (T.takeWhile (== ' ') (lineText ti l))
+    blank l = T.null (T.strip (lineText ti l))
+    declarationEnd l =
+      let deeper = takeWhile (\k -> blank k || indentOf k > indentOf l || continues k) [l + 1 .. lineCount ti - 1]
+          continues k = indentOf k == indentOf l && T.isPrefixOf (T.takeWhile (/= ' ') (T.stripStart (lineText ti l))) (T.stripStart (lineText ti k))
+       in last (l : dropWhileEnd' blank deeper)
+    dropWhileEnd' p = reverse . dropWhile p . reverse
+
+renameTarget :: Snapshot -> Int -> Maybe (Snapshot, Token)
+renameTarget s off = do
+  t <- tokenAt s off
+  site <- tokDef t
+  let local = case tokAspect t of
+        Just (Asp.Name (Just Asp.Bound) _) -> True
+        _ -> any (\o -> tokDef o == Just site && tokHere o && isPrivateOrWhere o) (IM.elems (snapTokens s))
+  if local then Just (s, t) else Nothing
+  where
+    isPrivateOrWhere o =
+      let ti = snapText s
+          Position l _ = offsetToPosition ti (tokFrom o)
+          above = [T.strip (lineText ti k) | k <- reverse [0 .. fromIntegral l - 1]]
+          indent = T.length (T.takeWhile (== ' ') (lineText ti (fromIntegral l)))
+          enclosing = take 1 [x | (k, x) <- zip (reverse [0 .. fromIntegral l - 1]) above, not (T.null x), T.length (T.takeWhile (== ' ') (lineText ti k)) < indent]
+       in indent > 0 && any (`elem` ["where", "private"]) (concatMap T.words enclosing)
+
 documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
 documentSymbol s sym =
   DocumentSymbol
     (symName sym)
     (if T.null (symType sym) then Nothing else Just (symType sym))
-    (kind (symKind sym))
+    (symbolKind (symKind sym))
     Nothing
     Nothing
     r
@@ -525,7 +620,9 @@ documentSymbol s sym =
     (if null (symChildren sym) then Nothing else Just (map (documentSymbol s) (symChildren sym)))
   where
     r = rangeOfOffsets (snapText s) (symFrom sym) (symTo sym)
-    kind = \case
+
+symbolKind :: T.Text -> SymbolKind
+symbolKind = \case
       "data" -> SymbolKind_Enum
       "record" -> SymbolKind_Struct
       "constructor" -> SymbolKind_EnumMember

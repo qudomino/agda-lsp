@@ -12,7 +12,7 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.Aeson.Lens (key, values, _Bool, _String)
 import Data.Char (ord)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
 import Data.Text qualified as T
@@ -316,6 +316,29 @@ tests root =
         items <- getCompletions doc (positionOf "go n" text)
         let labels = map (^. L.label) items
         liftIO $ assertBool (show labels) ("n" `elem` labels && "go" `elem` labels)
+    , testCase "inlay hints number the goals" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        hints <- request SMethod_TextDocumentInlayHint (InlayHintParams Nothing doc (Range (Position 0 0) (Position 100 0)))
+        liftIO $ assertBool (show (hints ^. L.result)) ("?0" `isInfixOf` show (hints ^. L.result) && "?3" `isInfixOf` show (hints ^. L.result))
+    , testCase "folding, highlights of a name and workspace symbols" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        text <- documentContents doc
+        folds <- request SMethod_TextDocumentFoldingRange (FoldingRangeParams Nothing Nothing doc)
+        lights <- request SMethod_TextDocumentDocumentHighlight (DocumentHighlightParams doc (positionOf "ℕ : Set" text) Nothing Nothing)
+        syms <- request SMethod_WorkspaceSymbol (WorkspaceSymbolParams Nothing Nothing "suc")
+        liftIO do
+          assertBool (show (folds ^. L.result)) ("FoldingRange" `isInfixOf` show (folds ^. L.result))
+          assertBool (show (lights ^. L.result)) (length (show (lights ^. L.result)) > 200)
+          assertBool (show (syms ^. L.result)) ("\"suc\"" `isInfixOf` show (syms ^. L.result))
+    , testCase "rename changes a bound variable and refuses a top-level name" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        text <- documentContents doc
+        _ <- rename doc (positionOf "m + n)" text) "k"
+        after <- documentContents doc
+        refused <- request SMethod_TextDocumentPrepareRename (PrepareRenameParams doc (positionOf "_+_ :" text) Nothing)
+        liftIO do
+          assertBool (T.unpack after) ("suc k + n = suc (k + n)" `T.isInfixOf` after)
+          assertBool (show (refused ^. L.result)) ("Left" `isPrefixOf` show (refused ^. L.result))
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

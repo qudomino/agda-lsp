@@ -67,6 +67,8 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Agda.Interaction.Options.Warnings (warningNameToString)
+import Agda.TypeChecking.Errors.Names (typeErrorString)
 import Data.Foldable qualified as F
 import Data.Int (Int32)
 
@@ -385,7 +387,12 @@ failedSnapshot file version text err shown previous = do
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
   diags <- mapM (warningDiag file) (filter (shownIn file) (Set.toList warnings))
-  let errDiag = located file (P.getRange err) SevError msg
+  let errDiag = case err of
+        TypeError _ _ cl | not (isNonFatal (clValue cl)) -> located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)
+        _ -> located file (P.getRange err) SevError Nothing msg
+      isNonFatal = \case
+        NonFatalErrors {} -> True
+        _ -> False
   pure
     Snapshot
       { snapFile = file
@@ -455,32 +462,18 @@ warningDiag file w = do
   let sev = case classifyWarning (tcWarning w) of
         ErrorWarnings -> SevError
         AllWarnings -> SevWarning
-  pure (located file (tcWarningRange w) sev (T.pack (tcWarningString w)))
+  pure (located file (tcWarningRange w) sev (Just (T.pack (warningNameToString (warningName (tcWarning w))))) (afterHeader (T.pack (tcWarningString w))))
 
-located :: FilePath -> P.Range -> Severity -> T.Text -> Diag
-located file r sev msg =
-  let (code, body) = splitMessage msg
-      place = offsetsIn file r
+located :: FilePath -> P.Range -> Severity -> Maybe T.Text -> T.Text -> Diag
+located file r sev code body =
+  let place = offsetsIn file r
    in Diag place sev (if isJust place then body else withPlace file r body) code
 
-splitMessage :: T.Text -> (Maybe T.Text, T.Text)
-splitMessage msg =
-  let (first, rest) = T.breakOn "\n" msg
-      body = T.strip (T.drop 1 rest)
-      after marker = snd (T.breakOnEnd marker first)
-      header
-        | ": error: " `T.isInfixOf` first = Just (after ": error: ")
-        | ": warning: " `T.isInfixOf` first = Just (after ": warning: ")
-        | otherwise = Nothing
-   in case header of
-        Just h
-          | Just named <- T.stripPrefix "[" h
-          , (code, close) <- T.breakOn "]" named
-          , not (T.null close) ->
-              (Just code, T.strip (T.drop 1 close <> "\n" <> body))
-          | Just named <- T.stripPrefix "-W[no]" h -> (Just (T.strip named), body)
-          | otherwise -> (Nothing, T.strip (h <> "\n" <> body))
-        Nothing -> (Nothing, msg)
+-- | The text of a warning or type error after its first line, the header
+--   Agda puts above it (range, severity and name; 'Agda.TypeChecking.Warnings.warning'_'
+--   and the 'PrettyTCM' instance of 'TCErr').
+afterHeader :: T.Text -> T.Text
+afterHeader = T.strip . T.drop 1 . snd . T.breakOn "\n"
 
 highlighting :: M.Map T.Text FilePath -> HighlightingInfo -> IM.IntMap Token
 highlighting modules info =

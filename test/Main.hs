@@ -143,6 +143,18 @@ tests root =
         diags <- waitForDiagnostics
         text <- documentContents doc
         liftIO $ assertBool ("error at nope: " <> show diags) (any (\d -> d ^. L.range . L.start == positionOf "nope" text) diags)
+    , testCase "diagnostics carry Agda's name for each error and warning, and the message without its header" $ session root do
+        (_, warned) <- openChecked "Warn.agda"
+        liftIO (TIO.writeFile (root </> "Scope.agda") "module Scope where\n\nx = y\n")
+        (_, failed) <- openChecked "Scope.agda"
+        let codeOf d = case d ^. L.code of
+              Just (InR c) -> Just c
+              _ -> Nothing
+        liftIO do
+          assertEqual "warning" [Just "EmptyAbstract"] (map codeOf warned)
+          assertEqual "warning message" ["Empty abstract block."] (map (T.takeWhile (/= '\n') . (^. L.message)) warned)
+          assertEqual "error" [Just "NotInScope"] (map codeOf failed)
+          assertBool (show failed) (all (not . ("error:" `T.isInfixOf`) . (^. L.message)) failed)
     , testCase "a warning in an imported module is reported only in that module" $ session root do
         (_, importerDiags) <- openChecked "Importer.agda"
         (_, warnDiags) <- openChecked "Warn.agda"

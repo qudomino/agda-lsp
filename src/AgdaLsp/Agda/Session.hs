@@ -11,6 +11,8 @@ module AgdaLsp.Agda.Session
   , runInteractionCommand
   ) where
 
+import AgdaLsp.Agda.Compat (currentHighlighting, getBackends, setBackends, setCurrentFilePath)
+import Agda.Utils.Lens (over, set, (^.))
 import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
 import Agda.Interaction.Base
@@ -72,9 +74,9 @@ newSession = do
   lock <- newMVar ()
   let s = Session lock ref (initCommandState queue) saved good out hl
   runTC s do
-    setSession lensBackends builtinBackends
+    setBackends builtinBackends
     setInteractionOutputCallback \r -> case r of
-      Resp_HighlightingInfo info _ _ _ Nothing -> liftIO (modifyIORef' hl (<> info))
+      _ | Just info <- currentHighlighting r -> liftIO (modifyIORef' hl (<> info))
       Resp_HighlightingInfo {} -> pure ()
       Resp_ClearHighlighting {} -> pure ()
       _ -> liftIO (modifyIORef' out (r :))
@@ -126,7 +128,7 @@ loadText :: [String] -> FilePath -> T.Text -> CommandM (Either TCErr CheckResult
 loadText args file text = do
   modify \st -> st {theInteractionPoints = [], theCurrentFile = Nothing}
   fp <- liftIO (absolute file)
-  modify \st -> st {theCurrentFilePath = Just fp}
+  setCurrentFilePath fp
   lift resetState
   opts0 <- gets optionsOnReload
   checked <- lift ((Right <$> checkText args fp opts0 text) `catchError` (pure . Left))
@@ -162,7 +164,7 @@ checkText args fp opts0 text = do
     check sf = do
       src <- parseSourceText fp sf text
       warnings <- useTC stTCWarnings
-      backends <- useSession lensBackends
+      backends <- getBackends
       let (z, warns) = runOptM (parseBackendOptions backends args opts0)
       mapM_ (warning . OptionWarning) warns
       case z of

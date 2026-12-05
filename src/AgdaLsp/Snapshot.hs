@@ -21,6 +21,8 @@ module AgdaLsp.Snapshot
   , plainly
   ) where
 
+import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), moduleToSource)
+import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Highlighting.Range qualified as HR
@@ -336,9 +338,9 @@ renamedNames record scope unresolved = do
     Nothing -> pure Nothing
     Just a ->
       ( do
-          d <- getConstInfo (A.anameName a)
+          d <- getConstInfo (anameName a)
           ty <- record =<< prettyTCM (defType d)
-          pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (A.anameName a)))) (T.pack (prettyShow (A.anameName a))) (kindOf (theDef d)) ty Nothing))
+          pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
       )
         `catchError` \_ -> pure Nothing
   pure (M.fromList (catMaybes found))
@@ -349,11 +351,11 @@ qualifiedEntries scope =
     [ (T.pack (prettyShow c), entries sc)
     | (c, ms) <- M.toList (nsModules (everythingInScope scope))
     , m <- take 1 (foldr (:) [] ms)
-    , Just sc <- [M.lookup (A.amodName m) (scope ^. scopeModules)]
+    , Just sc <- [M.lookup (amodName m) (scope ^. scopeModules)]
     ]
   where
     entries sc =
-      [ Entry (T.pack (prettyShow cn)) (nameKindText (A.anameKind a)) (T.pack (prettyShow (A.anameName a)))
+      [ Entry (T.pack (prettyShow cn)) (nameKindText (anameKind a)) (T.pack (prettyShow (anameName a)))
       | (cn, as) <- M.toList (exportedNamesInScope sc :: NamesInScope)
       , a <- take 1 (foldr (:) [] as)
       ]
@@ -391,7 +393,7 @@ failedSnapshot file version text err shown previous = do
 
 moduleFiles :: TCM (M.Map T.Text FilePath)
 moduleFiles = do
-  m2s <- useSession lensModuleToSourceId
+  m2s <- moduleToSource
   M.fromList <$> forM (M.toList m2s) \(m, sf) -> (moduleText m,) . filePath <$> srcFilePath sf
 
 transitiveImports :: M.Map T.Text FilePath -> [TopLevelModuleName] -> TCM (Set.Set FilePath)
@@ -507,31 +509,31 @@ kindOf = \case
 
 scopeEntries :: ScopeInfo -> [Entry]
 scopeEntries scope =
-  [ Entry (T.pack (prettyShow c)) (nameKindText (A.anameKind a)) (T.pack (prettyShow (A.anameName a)))
+  [ Entry (T.pack (prettyShow c)) (nameKindText (anameKind a)) (T.pack (prettyShow (anameName a)))
   | (c, as) <- M.toList (nsNames (everythingInScope scope))
   , a <- take 1 (foldr (:) [] as)
   ]
-    <> [ Entry (T.pack (prettyShow c)) "module" (T.pack (prettyShow (A.amodName m)))
+    <> [ Entry (T.pack (prettyShow c)) "module" (T.pack (prettyShow (amodName m)))
        | (c, ms) <- M.toList (nsModules (everythingInScope scope))
        , m <- take 1 (foldr (:) [] ms)
        ]
 
-nameKindText :: A.KindOfName -> T.Text
+nameKindText :: KindOfName -> T.Text
 nameKindText = \case
-  A.ConName -> "constructor"
-  A.CoConName -> "constructor"
-  A.FldName -> "field"
-  A.PatternSynName -> "pattern synonym"
-  A.GeneralizeName -> "generalizable variable"
-  A.DisallowedGeneralizeName -> "generalizable variable"
-  A.MacroName -> "macro"
-  A.QuotableName -> "name"
-  A.DataName -> "data"
-  A.RecName -> "record"
-  A.FunName -> "function"
-  A.AxiomName -> "postulate"
-  A.PrimName -> "primitive"
-  A.OtherDefName -> "definition"
+  ConName -> "constructor"
+  CoConName -> "constructor"
+  FldName -> "field"
+  PatternSynName -> "pattern synonym"
+  GeneralizeName -> "generalizable variable"
+  DisallowedGeneralizeName -> "generalizable variable"
+  MacroName -> "macro"
+  QuotableName -> "name"
+  DataName -> "data"
+  RecName -> "record"
+  FunName -> "function"
+  AxiomName -> "postulate"
+  PrimName -> "primitive"
+  OtherDefName -> "definition"
 
 documentSymbols :: FilePath -> TextIndex -> A.ModuleName -> [(A.QName, Definition)] -> TCM [Symbol]
 documentSymbols file ti top defs = do

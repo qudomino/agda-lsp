@@ -18,10 +18,20 @@ common shared
     StrictData
   ghc-options: -Wall -Wno-name-shadowing -Wno-unused-do-bind
 
+flag agda-a0fa0bc
+  description: Build against Agda commit a0fa0bc instead of the release.
+  default:     False
+  manual:      True
+
 library
   import:           shared
   hs-source-dirs:   src
+  if flag(agda-a0fa0bc)
+    hs-source-dirs: compat/a0fa0bc
+  else
+    hs-source-dirs: compat/release
   exposed-modules:
+    AgdaLsp.Agda.Compat
     AgdaLsp.Agda.Session
     AgdaLsp.Aspect
     AgdaLsp.Commands

@@ -4,7 +4,8 @@ import Prelude hiding (null)
 
 import Agda.Interaction.Base (ComputeMode (..))
 import Agda.Interaction.BasicOps qualified as B
-import Agda.Interaction.EmacsTop (explainWhyInScope, prettyGoals, prettyInferredType, prettyInfoError, prettyNormalForm, prettyResponseContext, prettyTypeOfMeta)
+import Agda.Interaction.EmacsTop (explainWhyInScope, prettyGoals, prettyResponseContext, prettyTypeOfMeta)
+import AgdaLsp.Agda.Compat (prettyInferredType, prettyInfoError, prettyNormalForm)
 import Agda.Interaction.Response (DisplayInfo, DisplayInfo_boot (..), GoalDisplayInfo_boot (..), GoalTypeAux (..))
 import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Agda.Syntax.Common.Aspect qualified as Asp

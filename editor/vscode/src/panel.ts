@@ -15,6 +15,7 @@ export interface Goals {
   loaded: boolean;
   checking: boolean;
   outdated?: boolean;
+  pending?: boolean;
   info?: unknown;
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
@@ -124,8 +125,17 @@ export class GoalView implements vscode.WebviewViewProvider {
   async refresh(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     const c = this.client();
-    if (!this.view?.visible || !isAgda(editor?.document) || !editor || !c?.isRunning()) return;
+    if (!this.view?.visible || !isAgda(editor?.document) || !editor) return;
     const generation = ++this.generation;
+    const uri = editor.document.uri.toString();
+    const file = vscode.workspace.asRelativePath(editor.document.uri);
+    if ((this.lastShown as { uri?: string } | undefined)?.uri !== uri) {
+      const pending: Goals = { goals: [], current: null, loaded: false, checking: true, pending: true };
+      this.lastShown = { kind: "goals", goals: pending, goal: null, rewrite: this.rewrite(), uri, file };
+      void this.view.webview.postMessage(this.lastShown);
+      void this.view.webview.postMessage({ kind: "progress", uri, lines: this.progress.get(uri)?.lines ?? [] });
+    }
+    if (!c?.isRunning()) return;
     const textDocument = { uri: c.code2ProtocolConverter.asUri(editor.document.uri) };
     const position = c.code2ProtocolConverter.asPosition(editor.selection.active);
     const rewrite = this.rewrite();
@@ -134,7 +144,7 @@ export class GoalView implements vscode.WebviewViewProvider {
       const goal = goals.current === null ? null : await c.sendRequest<unknown>("agda/goal", { textDocument, position, rewrite });
       if (generation !== this.generation) return;
       this.shown = { uri: editor.document.uri, goals };
-      this.lastShown = { kind: "goals", goals, goal, rewrite, uri: textDocument.uri, file: vscode.workspace.asRelativePath(editor.document.uri) };
+      this.lastShown = { kind: "goals", goals, goal, rewrite, uri: textDocument.uri, file };
       void this.view.webview.postMessage(this.lastShown);
       void this.view.webview.postMessage({ kind: "progress", uri: textDocument.uri, lines: this.progress.get(textDocument.uri)?.lines ?? [] });
     } catch {

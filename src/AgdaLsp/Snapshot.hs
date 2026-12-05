@@ -183,6 +183,7 @@ data Snapshot = Snapshot
   , snapExported :: Maybe (Set.Set (T.Text, Int))
   , snapDeclarations :: [(Int, Int)]
   , snapIncludeDirs :: [FilePath]
+  , snapModuleSites :: M.Map T.Text (FilePath, Int)
   }
   deriving stock (Generic)
   deriving anyclass (NFData)
@@ -205,6 +206,7 @@ remapSnapshot move version text s =
     , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
     , snapBound = M.fromList [(a, ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
     , snapDeclarations = mapMaybe range (snapDeclarations s)
+    , snapModuleSites = M.mapMaybe (\(f, off) -> if f == snapFile s then (f,) <$> moveStart move off else Just (f, off)) (snapModuleSites s)
     }
   where
     range = moveRange move
@@ -231,6 +233,7 @@ withLastGood good failed =
     , snapClauses = snapClauses good
     , snapBound = snapBound good
     , snapExported = snapExported good
+    , snapModuleSites = snapModuleSites good
     , snapLastGood = True
     }
   where
@@ -332,6 +335,7 @@ takeSnapshot index file version text result goalTypes rendered = do
         , snapExported = Just (exportedSites (iModuleName iface) inside)
         , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (C.modDecls (srcModule (crSource result)))
         , snapIncludeDirs = includeDirs
+        , snapModuleSites = moduleSites inside
         }
 
 -- | The binding sites of the names other modules can use: those the
@@ -503,7 +507,19 @@ failedSnapshot file version text err shown previous = do
       , snapExported = snapExported =<< previous
       , snapDeclarations = maybe [] snapDeclarations previous
       , snapIncludeDirs = if null includeDirs then maybe [] snapIncludeDirs previous else includeDirs
+      , snapModuleSites = maybe M.empty snapModuleSites previous
       }
+
+moduleSites :: ScopeInfo -> M.Map T.Text (FilePath, Int)
+moduleSites scope =
+  M.fromList
+    [ (T.pack (prettyShow m), (file, fromIntegral (P.posPos start)))
+    | m <- M.keys (scope ^. scopeModules)
+    , n : _ <- [reverse (A.mnameToList m)]
+    , let site = A.nameBindingSite n
+    , Just file <- [fileOf site]
+    , Just start <- [P.rStart site]
+    ]
 
 includeDirectories :: TCM [FilePath]
 includeDirectories = map filePath . optAbsoluteIncludePaths <$> commandLineOptions

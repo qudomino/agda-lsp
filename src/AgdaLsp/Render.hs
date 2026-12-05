@@ -1,4 +1,4 @@
-module AgdaLsp.Render (Block (..), blockDocs, displayDoc, goalDocs, segmentsJSON, nameSegments, siteKinds, nameAt) where
+module AgdaLsp.Render (Block (..), ModuleLinks, blockDocs, displayDoc, fileModules, goalDocs, segmentsJSON, nameSegments, siteKinds, nameAt) where
 
 import Prelude hiding (null)
 
@@ -31,6 +31,7 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.List qualified as List
 import Data.Map.Strict qualified as M
+import Control.Applicative ((<|>))
 import Data.Maybe (catMaybes, isJust, listToMaybe, maybeToList)
 import Data.Set qualified as S
 import Agda.Syntax.Internal (ConHead (..))
@@ -248,7 +249,7 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
             (Just (Asp.Name _ op), Just k) -> a0 {Asp.aspect = Just (Asp.Name (Just k) op)}
             _ -> a0
        in case Asp.aspect a of
-            Just Asp.Name {} | (qualifiers, name) <- qualified modules t -> qualifiers <> [named a name]
+            Just Asp.Name {} | (qualifiers, name) <- qualified (fileModules modules) t -> qualifiers <> [named a name]
             _ -> [named a t]
     named a t =
       J.object $
@@ -258,27 +259,31 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
              ]
 
-nameSegments :: M.Map T.Text FilePath -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
-nameSegments modules aspect definition t =
-  let (qualifiers, name) = qualified modules t
+type ModuleLinks = T.Text -> Maybe (FilePath, Int, T.Text)
+
+fileModules :: M.Map T.Text FilePath -> ModuleLinks
+fileModules modules m = (\file -> (file, 1, m)) <$> M.lookup m modules
+
+nameSegments :: ModuleLinks -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
+nameSegments links aspect definition t =
+  let (qualifiers, name) = qualified links t
    in qualifiers <> [J.object (styled aspect name <> definitionOf definition)]
 
 definitionOf :: Maybe (FilePath, Int, T.Text) -> [(J.Key, J.Value)]
 definitionOf definition = ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]]
 
-qualified :: M.Map T.Text FilePath -> T.Text -> ([J.Value], T.Text)
-qualified modules t = case T.splitOn "." t of
+qualified :: ModuleLinks -> T.Text -> ([J.Value], T.Text)
+qualified links t = case T.splitOn "." t of
   parts@(_ : _ : _) | not (any T.null parts) ->
-    ( concat
-        [ [J.object (styled moduleAspect m <> definitionOf (moduleFile (T.intercalate "." (take i parts)))), J.object ["text" .= ("." :: T.Text)]]
-        | (i, m) <- zip [1 ..] (init parts)
-        ]
-    , last parts
-    )
+    let qualifiers = init parts
+        resolved = [links (T.intercalate "." (take j parts)) | j <- [1 .. length qualifiers]]
+        target i = listToMaybe (catMaybes (drop i resolved)) <|> listToMaybe (reverse (catMaybes (take i resolved)))
+     in ( concat [[J.object (styled moduleAspect m <> definitionOf (target i)), J.object ["text" .= ("." :: T.Text)]] | (i, m) <- zip [0 ..] qualifiers]
+        , last parts
+        )
   _ -> ([], t)
   where
     moduleAspect = Just (Asp.Name (Just Asp.Module) False)
-    moduleFile m = (\file -> (file, 1, m)) <$> M.lookup m modules
 
 styled :: Maybe Asp.Aspect -> T.Text -> [(J.Key, J.Value)]
 styled aspect t =

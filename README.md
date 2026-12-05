@@ -48,7 +48,8 @@ panel. See `docs/DESIGN.md` for how it works.
   as Agda prints them, in the theme's colours, with names that link to
   their definition and show their type on hover. Errors, and the locations
   Agda prints, link to their place in the file.
-- Names in hovers link to their definition.
+- Names in hovers, and each module of a qualified name, link to their
+  definition.
 
 ## Building
 

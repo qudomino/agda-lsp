@@ -828,6 +828,20 @@ tests root =
           assertBool (show (map (^. L.message) diags)) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) diags)
           assertEqual "references" [Position 5 4, Position 6 9] (sort [r ^. L.range . L.start | r <- refs])
           assertBool "rename refuses" (either (const True) (const False) (renamed ^. L.result))
+    , testCase "hover links every module of a qualified name" $ session root do
+        liftIO (TIO.writeFile (root </> "Chain.agda") "module Chain where\n\nopen import Agda.Builtin.Equality\n\nrecord R : Set₁ where\n  field\n    f : Set\n\ng : (A : Set) → A ≡ A\ng A = refl\n")
+        (doc, _) <- openChecked "Chain.agda"
+        text <- documentContents doc
+        let linksOf needle = do
+              r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf needle text])
+              hover <- either (fail . show) pure (r ^. L.result)
+              let segs = takeWhile (\x -> x ^? key "text" . _String /= Just " : ") (take 1 (hover ^.. key "parts" . values) ^.. traverse . key "code" . values)
+              pure [(x ^? key "text" . _String, x ^? key "definition" . key "offset" . _Integer) | x <- segs, x ^? key "text" . _String /= Just "."]
+        field <- linksOf "f : Set"
+        equality <- linksOf "≡ A"
+        liftIO do
+          assertEqual "the record's field" [(Just "Chain", Just 8), (Just "R", Just (fromIntegral (1 + T.length (fst (T.breakOn "R : Set₁" text))))), (Just "f", Just (fromIntegral (1 + T.length (fst (T.breakOn "f : Set" text)))))] field
+          assertBool (show equality) (length equality == 4 && all (isJust . snd) equality && all ((== snd (equality !! 2)) . snd) (take 3 equality))
     , testCase "completion after import offers the modules Agda can find" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "open import Agda.Builtin.Eq\nimport \n"))]

@@ -19,7 +19,7 @@ import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), getInterac
 import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
-import AgdaLsp.Render (Block (..), blockDocs, displayDoc, goalDocs, nameAt, nameSegments, segmentsJSON, siteKinds)
+import AgdaLsp.Render (Block (..), blockDocs, displayDoc, fileModules, goalDocs, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
@@ -942,10 +942,12 @@ richHover s probed off = case hoverParts s probed off of
              ]
       ]
   where
+    named = M.fromListWith (\_ a -> a) [(niQualified n, (file, dsPos d, dsModule d)) | (d, n) <- M.toList (snapNames s), Just file <- [niFile n <|> dsFile d]]
+    links m = ((\(file, off) -> (file, off, m)) <$> M.lookup m (snapModuleSites s)) <|> M.lookup m named <|> fileModules (snapModuleFiles s) m
     segments = \case
       Plain t -> [J.object ["text" .= t]]
       Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
-      Named aspect definition t -> nameSegments (snapModuleFiles s) aspect definition t
+      Named aspect definition t -> nameSegments links aspect definition t
 
 aspectLabel :: Asp.Aspect -> Maybe T.Text
 aspectLabel = \case

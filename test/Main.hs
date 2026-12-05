@@ -1,11 +1,16 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 module Main (main) where
 
+import Agda.Syntax.Parser qualified as AP
+import Agda.Syntax.Parser.Tokens qualified as AT
+import AgdaLsp.Keywords (keywordCandidates, lexedKeywords)
 import Control.Lens ((^.), (^..), (^?))
+import Language.Haskell.TH qualified as TH
 import Control.Applicative.Combinators (manyTill, skipManyTill)
 import Control.Concurrent (threadDelay)
-import Control.Monad (forM_)
+import Control.Monad (filterM, forM_)
 import Data.Time (diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.=))
@@ -43,6 +48,22 @@ main = do
   forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
+
+allKeywords :: [AT.Keyword]
+allKeywords =
+  $( do
+       TH.TyConI (TH.DataD _ _ _ _ constructors _) <- TH.reify ''AT.Keyword
+       TH.listE [TH.conE n | TH.NormalC n [] <- constructors]
+   )
+
+pragmaKeyword :: AT.Keyword -> IO Bool
+pragmaKeyword k = do
+  let name = drop 2 (show k)
+  (result, _) <- AP.runPMIO (AP.parse AP.tokensParser ("{-# " <> name <> " #-}"))
+  pure case result of
+    Right (_ : AT.TokKeyword k' _ : _, _) -> k' == k
+    Left err -> AP.errPrevToken err == name
+    _ -> False
 
 session :: FilePath -> Session a -> IO a
 session root = runSessionWithConfig defaultConfig {messageTimeout = 10} "agda-lsp" fullLatestClientCaps root
@@ -250,6 +271,13 @@ tests root =
             assertEqual "constructors" ["zero", "suc"] (concat [maybe [] (map (^. L.name)) (s ^. L.children) | s <- named "ℕ"])
             assertBool "fields" (all (`elem` concat [maybe [] (map (^. L.name)) (s ^. L.children) | s <- named "Pair"]) ["fst", "snd"])
           Left other -> liftIO (assertFailure (show other))
+    , testCase "the completion keywords are every keyword of the linked Agda outside pragmas" $ do
+        lexed <- lexedKeywords keywordCandidates
+        pragmas <- filterM pragmaKeyword allKeywords
+        let missing = [k | k <- allKeywords, Just k `notElem` map snd lexed, k `notElem` pragmas]
+            parsedOnly = [w | (w, Nothing) <- lexed]
+        assertEqual "keywords that no candidate spells (to is lexed only where the parser expects it)" ["KwTo" | "to" `elem` parsedOnly] (map show missing)
+        assertEqual "candidates that are not keywords" [] [w | w <- keywordCandidates, w `notElem` map fst lexed]
     , testCase "completion offers keywords and names in scope" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         items <- getCompletions doc (Position 5 12)

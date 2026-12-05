@@ -22,6 +22,7 @@ import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.Render (Block (..), blockDocs, displayDoc, nameAt, nameSegments, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
+import AgdaLsp.Keywords (keywords)
 import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -82,6 +83,7 @@ data Server = Server
   , srvEdits :: TVar (M.Map NormalizedUri Edits)
   , srvArgs :: TVar [String]
   , srvSites :: SiteIndex
+  , srvKeywords :: [T.Text]
   }
 
 -- | A document's latest text and version, and the moves of the changes
@@ -93,7 +95,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -190,8 +192,8 @@ handlers srv =
         vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
         anySnapshot srv (p ^. L.textDocument . L.uri) \found ->
           respond . Right . InL $ case found of
-            Nothing -> keywordItems
-            Just s -> completions s (indexText . virtualFileText <$> vf) (p ^. L.position)
+            Nothing -> keywordItems (srvKeywords srv)
+            Just s -> completions (srvKeywords srv) s (indexText . virtualFileText <$> vf) (p ^. L.position)
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
@@ -860,26 +862,17 @@ symbolKind = \case
       "module" -> SymbolKind_Module
       _ -> SymbolKind_Function
 
-keywords :: [T.Text]
-keywords =
-  [ "abstract", "codata", "coinductive", "constructor", "data", "do", "eta-equality", "field", "forall", "hiding", "import", "in"
-  , "inductive", "infix", "infixl", "infixr", "instance", "interleaved", "let", "macro", "module", "mutual", "no-eta-equality"
-  , "opaque", "open", "overlap", "pattern", "postulate", "primitive", "private", "public", "quote", "quoteTerm", "record"
-  , "renaming", "rewrite", "syntax", "tactic", "to", "unfolding", "unquote", "unquoteDecl", "unquoteDef", "using", "variable"
-  , "where", "with"
-  ]
-
 blankItem :: T.Text -> CompletionItem
 blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
 
-keywordItems :: [CompletionItem]
-keywordItems = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- keywords]
+keywordItems :: [T.Text] -> [CompletionItem]
+keywordItems ks = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- ks]
 
-completions :: Snapshot -> Maybe TextIndex -> Position -> [CompletionItem]
-completions s current pos =
+completions :: [T.Text] -> Snapshot -> Maybe TextIndex -> Position -> [CompletionItem]
+completions ks s current pos =
   case qualifier of
     Just alias | Just entries <- M.lookup alias (snapQualified s) -> map completionItem entries
-    _ -> keywordItems <> map completionItem (snapScope s) <> locals
+    _ -> keywordItems ks <> map completionItem (snapScope s) <> locals
   where
     ti = fromMaybe (snapText s) current
     Position l c = pos

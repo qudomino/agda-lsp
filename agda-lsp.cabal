@@ -35,6 +35,7 @@ library
     AgdaLsp.Agda.Session
     AgdaLsp.Aspect
     AgdaLsp.Commands
+    AgdaLsp.Keywords
     AgdaLsp.Render
     AgdaLsp.SiteIndex
     AgdaLsp.Server
@@ -75,6 +76,8 @@ test-suite tests
   ghc-options:        -threaded
   build-depends:
     base,
+    Agda,
+    agda-lsp,
     bytestring,
     aeson,
     directory,
@@ -87,6 +90,7 @@ test-suite tests
     tasty,
     parser-combinators,
     tasty-hunit,
+    template-haskell,
     text,
     time
   build-tool-depends: agda-lsp:agda-lsp

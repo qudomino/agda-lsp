@@ -1,0 +1,330 @@
+{-# LANGUAGE DataKinds #-}
+
+module Main (main) where
+
+import Control.Lens ((^.), (^..), (^?))
+import Control.Monad (forM_)
+import Control.Monad.IO.Class (liftIO)
+import Data.Aeson ((.=))
+import Data.Aeson qualified as J
+import Data.Aeson.Lens (key, values, _Bool, _String)
+import Data.Char (ord)
+import Data.List (isInfixOf)
+import Data.Maybe (isJust)
+import Data.Proxy (Proxy (..))
+import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
+import Data.Text.Encoding qualified as TE
+import Data.ByteString.Lazy qualified as BL
+import Language.LSP.Protocol.Lens qualified as L
+import Language.LSP.Protocol.Message
+import Language.LSP.Protocol.Types
+import Language.LSP.Test
+import System.Directory
+import System.Environment (setEnv)
+import System.FilePath ((</>))
+import Test.Tasty
+import Test.Tasty.HUnit
+
+main :: IO ()
+main = do
+  fixtures <- canonicalizePath "test/fixtures"
+  tmp <- getTemporaryDirectory >>= canonicalizePath
+  let root = tmp </> "agda-lsp-tests"
+      agdaDir = tmp </> "agda-lsp-tests-agda-dir"
+  removePathForcibly root
+  createDirectoryIfMissing True root
+  createDirectoryIfMissing True agdaDir
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  setEnv "AGDA_DIR" agdaDir
+  defaultMain (localOption (mkTimeout 20000000) (tests root))
+
+session :: FilePath -> Session a -> IO a
+session root = runSessionWithConfig defaultConfig {messageTimeout = 10} "agda-lsp" fullLatestClientCaps root
+
+agda :: LanguageKind
+agda = LanguageKind_Custom "agda"
+
+utf16 :: T.Text -> Int
+utf16 = T.foldl' (\n c -> n + if ord c > 0xFFFF then 2 else 1) 0
+
+positionOf :: T.Text -> T.Text -> Position
+positionOf needle text =
+  let (before, _) = T.breakOn needle text
+      ls = T.splitOn "\n" before
+   in Position (fromIntegral (length ls - 1)) (fromIntegral (utf16 (last ls)))
+
+openChecked :: FilePath -> Session (TextDocumentIdentifier, [Diagnostic])
+openChecked file = do
+  doc <- openDoc file agda
+  diags <- waitForDiagnostics
+  pure (doc, diags)
+
+hoverText :: Maybe Hover -> T.Text
+hoverText = \case
+  Just h | InL (MarkupContent _ t) <- h ^. L.contents -> t
+  _ -> ""
+
+goals :: TextDocumentIdentifier -> Position -> Session J.Value
+goals doc pos = do
+  r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) (J.object ["textDocument" .= doc, "position" .= pos])
+  either (fail . show) pure (r ^. L.result)
+
+run :: TextDocumentIdentifier -> Position -> T.Text -> [(J.Key, J.Value)] -> Session J.Value
+run doc pos cmd extra = do
+  r <- request SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object (["uri" .= (doc ^. L.uri), "position" .= pos, "command" .= cmd] <> extra)]))
+  case r ^. L.result of
+    Right (InL v) -> pure v
+    other -> fail (show other)
+
+rendered :: J.Value -> String
+rendered = T.unpack . TE.decodeUtf8 . BL.toStrict . J.encode
+
+recheck :: Session [Diagnostic]
+recheck = waitForDiagnostics
+
+tests :: FilePath -> TestTree
+tests root =
+  testGroup
+    "agda-lsp"
+    [ testCase "a module with holes checks without errors, and its goals are listed" $ session root do
+        (doc, diags) <- openChecked "Goals.agda"
+        liftIO $ assertEqual "errors" [] [d | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error]
+        g <- goals doc (Position 0 0)
+        let types = g ^.. key "goals" . values . key "type" . _String
+        liftIO $ assertEqual "goal types" ["ℕ", "ℕ", "ℕ", "ℕ"] types
+        liftIO $ assertEqual "loaded" (Just True) (g ^? key "loaded" . _Bool)
+    , testCase "errors are placed in UTF-16 columns, after characters outside the BMP" $ session root do
+        (doc, diags) <- openChecked "Unicode.agda"
+        text <- documentContents doc
+        case [d | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error] of
+          d : _ -> liftIO do
+            assertEqual "error start" (positionOf "zeroo" text) (d ^. L.range . L.start)
+            assertBool ("message names the identifier: " <> show (d ^. L.message)) ("zeroo" `T.isInfixOf` (d ^. L.message))
+          [] -> liftIO (assertFailure ("expected an error, got " <> show diags))
+    , testCase "the editor's unsaved text is checked, not the file" $ session root do
+        liftIO (TIO.writeFile (root </> "Scratch.agda") "module Scratch where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
+        doc <- createDoc "Scratch.agda" agda "module Scratch where\n\nopen import Nat\n\nx : ℕ\nx = suc nope\n"
+        diags <- waitForDiagnostics
+        text <- documentContents doc
+        liftIO $ assertBool ("error at nope: " <> show diags) (any (\d -> d ^. L.range . L.start == positionOf "nope" text) diags)
+    , testCase "hover shows the type and kind of a name from another module" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "ℕ → ℕ" text)
+        liftIO do
+          assertBool ("type: " <> show (hoverText h)) ("Nat.ℕ : Set" `T.isInfixOf` hoverText h)
+          assertBool ("kind: " <> show (hoverText h)) ("data" `T.isInfixOf` hoverText h)
+    , testCase "hover over a hole shows its goal" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "{! m + zero !}" text)
+        liftIO $ assertBool (show (hoverText h)) ("ℕ" `T.isInfixOf` hoverText h && "Goal" `T.isInfixOf` hoverText h)
+    , testCase "go to definition jumps into the defining module" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        defs <- getDefinitions doc (positionOf "ℕ → ℕ" text)
+        natText <- liftIO (TIO.readFile (root </> "Nat.agda"))
+        case defs of
+          InL (Definition (InR [Location uri range])) -> liftIO do
+            assertBool (show uri) ("Nat.agda" `T.isSuffixOf` getUri uri)
+            assertEqual "position" (positionOf "ℕ : Set" natText) (range ^. L.start)
+          other -> liftIO (assertFailure (show other))
+    , testCase "references find the uses of a name in open documents" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        _ <- openChecked "Goals.agda"
+        text <- documentContents doc
+        refs <- getReferences doc (positionOf "ℕ : Set" text) True
+        liftIO $ assertBool (show refs) (length refs >= 8 && any (("Goals.agda" `T.isSuffixOf`) . getUri . (^. L.uri)) refs)
+    , testCase "document symbols nest constructors and fields" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        syms <- getDocumentSymbols doc
+        case syms of
+          Right ss -> liftIO do
+            let named n = [s | s <- ss, s ^. L.name == n]
+            assertBool (show (map (^. L.name) ss)) (not (null (named "ℕ")) && not (null (named "_+_")) && not (null (named "Pair")))
+            assertEqual "constructors" ["zero", "suc"] (concat [maybe [] (map (^. L.name)) (s ^. L.children) | s <- named "ℕ"])
+            assertBool "fields" (all (`elem` concat [maybe [] (map (^. L.name)) (s ^. L.children) | s <- named "Pair"]) ["fst", "snd"])
+          Left other -> liftIO (assertFailure (show other))
+    , testCase "completion offers keywords and names in scope" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        items <- getCompletions doc (Position 5 12)
+        let labels = map (^. L.label) items
+        liftIO $ forM_ ["data", "suc", "double", "_+_"] \l -> assertBool (T.unpack l) (l `elem` labels)
+    , testCase "semantic tokens cover the document" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        toks <- getSemanticTokens doc
+        case toks of
+          InL (SemanticTokens _ ds) -> liftIO $ assertBool (show (length ds)) (length ds > 5 * 20)
+          InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "code actions in a hole offer Agda's goal commands" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        let p = positionOf "{! !}" text
+        actions <- getCodeActions doc (Range p p)
+        let titles = [a ^. L.title | InR a <- actions]
+        liftIO $ forM_ ["Give", "Refine", "Case split", "Auto"] \t -> assertBool (T.unpack t <> " in " <> show titles) (t `elem` titles)
+    , testCase "case split replaces the clause with Agda's clauses" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "?" text) "makeCase" ["expr" .= ("n" :: T.Text)]
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("pred zero = ?" `T.isInfixOf` after && "pred (suc n) = ?" `T.isInfixOf` after)
+    , testCase "give replaces the hole with its contents" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! m + zero !}" text) "give" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("plus-zero m = m + zero" `T.isInfixOf` after)
+    , testCase "refine with a constructor leaves holes for its arguments" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! !}" text) "refine" ["expr" .= ("suc" :: T.Text)]
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("double n = suc ?" `T.isInfixOf` after || "double n = suc {!" `T.isInfixOf` after)
+    , testCase "case split in an extended lambda splits that clause" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! n !}" text) "makeCase" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("λ { zero → " `T.isInfixOf` after && "; (suc n) → " `T.isInfixOf` after)
+    , testCase "goal type and context show the bound variables" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        out <- run doc (positionOf "{! m + zero !}" text) "goalTypeContext" ["rewrite" .= ("Normalised" :: T.Text)]
+        let shown = rendered out
+        liftIO $ assertBool shown ("\"kind\":\"GoalType\"" `isInfixOf` rendered out && "\"originalName\":\"m\"" `isInfixOf` rendered out && "\"binding\":\"ℕ\"" `isInfixOf` rendered out)
+    , testCase "goal commands: infer, compute, why in scope, helper function" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        let hole = positionOf "{! m + zero !}" text
+        inferred <- run doc hole "infer" []
+        computed <- run doc hole "compute" ["expr" .= ("suc zero + suc zero" :: T.Text)]
+        why <- run doc hole "whyInScope" ["expr" .= ("suc" :: T.Text)]
+        helper <- run doc hole "helperFunction" ["expr" .= ("help m" :: T.Text)]
+        liftIO do
+          assertBool (show inferred) ("\"kind\":\"InferredType\"" `isInfixOf` rendered inferred && "ℕ" `isInfixOf` rendered inferred)
+          assertBool (show computed) ("suc (suc zero)" `isInfixOf` rendered computed)
+          assertBool (show why) ("WhyInScope" `isInfixOf` rendered why)
+          assertBool (show helper) ("help" `isInfixOf` rendered helper)
+    , testCase "global commands: infer, compute, module contents, search, constraints, metas, version" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        let p = Position 0 0
+        inferred <- run doc p "inferToplevel" ["expr" .= ("double" :: T.Text)]
+        computed <- run doc p "computeToplevel" ["expr" .= ("suc zero + zero" :: T.Text)]
+        contents <- run doc p "moduleContentsToplevel" ["expr" .= ("Nat" :: T.Text)]
+        searched <- run doc p "searchAbout" ["expr" .= ("ℕ" :: T.Text)]
+        constraints <- run doc p "constraints" []
+        metas <- run doc p "metas" []
+        version <- run doc p "version" []
+        implicit <- run doc p "toggleImplicit" []
+        liftIO do
+          assertBool (show inferred) ("ℕ → ℕ" `isInfixOf` rendered inferred)
+          assertBool (show computed) ("suc zero" `isInfixOf` rendered computed)
+          assertBool (show contents) ("_+_" `isInfixOf` rendered contents)
+          assertBool (show searched) ("double" `isInfixOf` rendered searched)
+          assertBool (show constraints) ("Constraints" `isInfixOf` rendered constraints)
+          assertBool (show metas) ("AllGoalsWarnings" `isInfixOf` rendered metas)
+          assertBool (show version) ("2.9.0" `isInfixOf` rendered version)
+          assertBool (show implicit) (not ("Failure" `isInfixOf` rendered implicit))
+    , testCase "solve fills a goal determined by unification, in all goals and in one" $ session root do
+        (doc, _) <- openChecked "Solve.agda"
+        _ <- run doc (Position 0 0) "solveAll" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("use = id′ ℕ zero" `T.isInfixOf` after)
+    , testCase "solve in one goal" $ session root do
+        (doc, _) <- openChecked "Solve.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! !} zero" text) "solveOne" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("use = id′ ℕ zero" `T.isInfixOf` after)
+    , testCase "introduce a function type gives a lambda" $ session root do
+        (doc, _) <- openChecked "Solve.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! !}\n\ng" text) "intro" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("f = λ " `T.isInfixOf` after)
+    , testCase "auto fills a goal" $ session root do
+        (doc, _) <- openChecked "Solve.agda"
+        text <- documentContents doc
+        let Position l c = positionOf "g n = {! !}" text
+        out <- run doc (Position l (c + 6)) "autoOne" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (rendered out <> "\n" <> T.unpack after) (not ("g n = {! !}" `T.isInfixOf` after) && "g n = " `T.isInfixOf` after)
+    , testCase "elaborate and give replaces the hole with the elaborated term" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! m + zero !}" text) "elaborateGive" []
+        _ <- recheck
+        after <- documentContents doc
+        liftIO $ assertBool (T.unpack after) ("plus-zero m = m + zero" `T.isInfixOf` after)
+    , testCase "goal display commands: goal type, context, with inferred and checked type, module contents" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        let hole = positionOf "{! m + zero !}" text
+        goalType <- run doc hole "goalType" []
+        ctx <- run doc hole "context" []
+        withInfer <- run doc hole "goalTypeContextInfer" []
+        withCheck <- run doc hole "goalTypeContextCheck" []
+        contents <- run doc hole "moduleContents" ["expr" .= ("Nat" :: T.Text)]
+        liftIO do
+          assertBool (rendered goalType) ("\"kind\":\"CurrentGoal\"" `isInfixOf` rendered goalType)
+          assertBool (rendered ctx) ("\"originalName\":\"m\"" `isInfixOf` rendered ctx)
+          assertBool (rendered withInfer) ("GoalAndHave" `isInfixOf` rendered withInfer)
+          assertBool (rendered withCheck) ("GoalAndElaboration" `isInfixOf` rendered withCheck)
+          assertBool (rendered contents) ("_+_" `isInfixOf` rendered contents)
+    , testCase "display toggles and compile" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        outs <- mapM (\(c, extra) -> run doc (Position 0 0) c extra) [("showImplicit", ["flag" .= True]), ("toggleIrrelevant", []), ("showIrrelevant", ["flag" .= False])]
+        compiled <- run doc (Position 0 0) "compile" ["backend" .= ("LaTeX" :: T.Text)]
+        liftIO do
+          forM_ outs \o -> assertBool (rendered o) (not ("Failure" `isInfixOf` rendered o))
+          assertBool (rendered compiled) ("CompilationOk" `isInfixOf` rendered compiled)
+          written <- doesFileExist (root </> "latex" </> "Nat.tex")
+          assertBool "LaTeX written next to the module" written
+    , testCase "abort answers and the server goes on" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        out <- run doc (Position 0 0) "version" []
+        liftIO $ assertBool (rendered out) ("2.9.0" `isInfixOf` rendered out)
+    , testCase "a goal command outside a hole says so" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        out <- run doc (Position 0 0) "give" []
+        liftIO $ assertBool (show out) ("no goal here" `isInfixOf` rendered out)
+    , testCase "rapid edits leave the diagnostics of the last text" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        let edit t = changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument t))]
+        forM_ [1 :: Int .. 5] \i -> edit ("module Goals where\n\nopen import Nat\n\nx : ℕ\nx = broken" <> T.pack (show i) <> "\n")
+        edit "module Goals where\n\nopen import Nat\n\nx : ℕ\nx = zero\n"
+        let settle = do
+              ds <- waitForDiagnostics
+              current <- getCurrentDiagnostics doc
+              if null current then pure ds else settle
+        ds <- settle
+        liftIO $ assertEqual "no diagnostics at the end" [] ds
+    , testCase "a document with errors reports them, and goal commands are refused" $ session root do
+        doc <- createDoc "Broken.agda" agda "module Broken where\n\nopen import Nat\n\nx : ℕ\nx = {! !}\n\ny : ℕ\ny = suc\n"
+        diags <- waitForDiagnostics
+        text <- documentContents doc
+        out <- run doc (positionOf "{! !}" text) "give" []
+        g <- goals doc (Position 0 0)
+        liftIO do
+          assertBool (show diags) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) diags)
+          assertBool (show out) ("Failure" `isInfixOf` rendered out)
+          assertEqual "loaded" (Just False) (g ^? key "loaded" . _Bool)
+    , testCase "requests about positions outside the text do not stop the server" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        _ <- getHover doc (Position 1000 1000)
+        _ <- getDefinitions doc (Position 1000 0)
+        _ <- getCompletions doc (Position 1000 3)
+        h <- getHover doc (Position 2 5)
+        liftIO $ assertBool "still answering" (isJust h)
+    ]

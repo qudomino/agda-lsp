@@ -2,18 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-interface TokenColorRule {
-  scope?: string | string[];
-  settings: { foreground?: string; fontStyle?: string };
-}
-
-type SemanticRuleValue = string | { foreground?: string; italic?: boolean; bold?: boolean };
-
-interface ThemeFile {
-  include?: string;
-  tokenColors?: TokenColorRule[];
-  semanticTokenColors?: Record<string, SemanticRuleValue>;
-}
+import { customisationsFor, SemanticRuleValue, ThemeFile, themeFromPlist, TokenColorRule } from "./themeFiles";
 
 export interface Style {
   colour?: string;
@@ -87,7 +76,8 @@ function stripJSONC(text: string): string {
 }
 
 async function themeChain(extensionUri: vscode.Uri, relative: string): Promise<ThemeFile[]> {
-  const file = JSON.parse(stripJSONC(await fs.readFile(vscode.Uri.joinPath(extensionUri, relative).fsPath, "utf8"))) as ThemeFile;
+  const text = await fs.readFile(vscode.Uri.joinPath(extensionUri, relative).fsPath, "utf8");
+  const file = relative.toLowerCase().endsWith(".tmtheme") ? themeFromPlist(text) : (JSON.parse(stripJSONC(text)) as ThemeFile);
   if (!file.include) return [file];
   return [...(await themeChain(extensionUri, path.join(path.dirname(relative), file.include))), file];
 }
@@ -97,18 +87,20 @@ async function activeTheme(): Promise<{ tokenColors: TokenColorRule[]; semantic:
   const name = config.get<string>("workbench.colorTheme", "");
   const preferred = vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Light ? config.get<string>("workbench.preferredLightColorTheme") : config.get<string>("workbench.preferredDarkColorTheme");
   const themeName = config.get<boolean>("window.autoDetectColorScheme") && preferred ? preferred : name;
+  let chain: ThemeFile[] = [];
   for (const extension of vscode.extensions.all) {
     const themes = (extension.packageJSON?.contributes?.themes ?? []) as { id?: string; label?: string; path: string }[];
     const match = themes.find((t) => t.id === themeName || t.label === themeName);
     if (!match) continue;
-    const chain = await themeChain(extension.extensionUri, match.path).catch(() => []);
-    const tokenColors = chain.flatMap((t) => t.tokenColors ?? []);
-    const semantic = Object.assign({}, ...chain.map((t) => t.semanticTokenColors ?? {}));
-    const customSemantic = config.get<{ rules?: Record<string, SemanticRuleValue> }>("editor.semanticTokenColorCustomizations")?.rules ?? {};
-    const customTokens = config.get<{ textMateRules?: TokenColorRule[] }>("editor.tokenColorCustomizations")?.textMateRules ?? [];
-    return { tokenColors: [...tokenColors, ...customTokens], semantic: { ...semantic, ...customSemantic } };
+    chain = await themeChain(extension.extensionUri, match.path).catch(() => []);
+    break;
   }
-  return { tokenColors: [], semantic: {} };
+  const semanticSettings = customisationsFor<{ rules?: Record<string, SemanticRuleValue> }>(config.get("editor.semanticTokenColorCustomizations"), themeName);
+  const tokenSettings = customisationsFor<{ textMateRules?: TokenColorRule[] }>(config.get("editor.tokenColorCustomizations"), themeName);
+  return {
+    tokenColors: [...chain.flatMap((t) => t.tokenColors ?? []), ...tokenSettings.flatMap((c) => c.textMateRules ?? [])],
+    semantic: Object.assign({}, ...chain.map((t) => t.semanticTokenColors ?? {}), ...semanticSettings.map((c) => c.rules ?? {})),
+  };
 }
 
 function semanticStyle(rules: Record<string, SemanticRuleValue>, selector: string): Style | undefined {

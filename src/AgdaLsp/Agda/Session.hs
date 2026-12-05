@@ -128,8 +128,13 @@ inState s states file act = withMVar (sesLock s) \_ -> (`finally` writeIORef (se
   writeIORef (sesOutput s) []
   (a, cs) <- runTC s (runStateT act start) `onException` Strict.writeIORef (sesTC s) before
   after <- Strict.readIORef (sesTC s)
-  modifyIORef' states (M.insert file (after, cs))
-  when (isJust (theCurrentFile cs)) (modifyIORef' (sesGood s) (M.insert file (after, cs)))
+  if isJust (theCurrentFile cs)
+    then do
+      modifyIORef' (sesSaved s) (M.insert file (after, cs))
+      modifyIORef' (sesGood s) (M.insert file (after, cs))
+    else do
+      good <- M.lookup file <$> readIORef (sesGood s)
+      modifyIORef' (sesSaved s) (M.insert file (maybe after fst good, cs))
   pure a
 
 reportingProgress :: Session -> FilePath -> (T.Text -> IO ()) -> IO a -> IO a

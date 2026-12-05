@@ -542,6 +542,15 @@ tests root =
           assertBool (show inM) ("A : Nat" `T.isInfixOf` inM)
           assertBool (show inN) ("A : Bool" `T.isInfixOf` inN)
           assertBool (show n) ("n : Nat" `T.isInfixOf` n)
+    , testCase "a hover's type probe leaves the goals as they were" $ session root do
+        liftIO (TIO.writeFile (root </> "ProbeGoal.agda") "module ProbeGoal where\n\nopen import Agda.Builtin.Nat\nopen import Agda.Builtin.Bool\n\np : Nat → Nat\np = λ k → suc k\n\nq : Bool\nq = {! !}\n")
+        (doc, _) <- openChecked "ProbeGoal.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "k → suc" text)
+        out <- run doc (positionOf "{! !}" text) "goalType" []
+        liftIO do
+          assertBool (show (hoverText h)) ("k : Nat" `T.isInfixOf` hoverText h)
+          assertBool (rendered out) ("Bool" `isInfixOf` rendered out && not ("Nat" `isInfixOf` rendered out))
     , testCase "hover shows the type of a module parameter" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

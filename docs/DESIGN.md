@@ -170,7 +170,12 @@ exported, and `theCurrentFilePath`.
 plus a checkout of the commit under `~/.cache/agda-lsp/agda-COMMIT` as a
 local package, plus `compat/agda-COMMIT.project`, which sets the flag. The
 checkout is a git repository because Agda takes the commit it reports
-(`--version`) from git when it is compiled. `scripts/install.sh --agda COMMIT`
+(`--version`) from git when it is compiled. An abbreviated commit is resolved
+in `~/.cache/agda-lsp/agda.git`, a clone of Agda's history without trees or
+files; the checkout fetches only that commit, and is made in a temporary
+directory moved into place when complete, so an interrupted fetch leaves
+nothing behind. Without `compat/agda-COMMIT.project` the script warns that
+the release's API is assumed. `scripts/install.sh --agda COMMIT`
 builds with that project in `dist-COMMIT` and installs
 `~/.local/bin/agda-lsp-COMMIT`; `scripts/test.sh --agda COMMIT` runs the tests
 against it. `agda-lsp --agda ARGS` runs the linked Agda's own command line.

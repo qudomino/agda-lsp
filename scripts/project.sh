@@ -13,22 +13,41 @@ case "$agda" in
     exit 2 ;;
 esac
 name=$(printf '%s' "$agda" | cut -c1-7)
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/agda-lsp"
+repository="$cache/agda.git"
+source="$cache/agda-$name"
 project="cabal.project.$name"
-if [ ! -f "$project" ]; then
-  commit=$(curl -fsSL "https://api.github.com/repos/agda/agda/commits/$agda" | sed -n 's/^  "sha": "\([0-9a-f]*\)",$/\1/p')
-  if [ -z "$commit" ]; then
-    echo "no commit $agda in github.com/agda/agda" >&2
-    exit 2
+mkdir -p "$cache"
+
+if [ ! -d "$source/.git" ]; then
+  if [ ! -d "$repository" ]; then
+    partial=$(mktemp -d "$cache/agda.git.XXXXXX")
+    trap 'rm -rf "$partial"' EXIT
+    git clone -q --bare --filter=tree:0 https://github.com/agda/agda "$partial"
+    mv "$partial" "$repository"
+    trap - EXIT
   fi
-  source="${XDG_CACHE_HOME:-$HOME/.cache}/agda-lsp/agda-$name"
-  if [ ! -d "$source/.git" ]; then
-    git init -q "$source"
-    git -C "$source" fetch -q --depth 1 https://github.com/agda/agda "$commit"
-    git -C "$source" checkout -q FETCH_HEAD
+  if ! commit=$(git -C "$repository" rev-parse -q --verify "$agda^{commit}"); then
+    git -C "$repository" fetch -q --filter=tree:0 origin '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+    if ! commit=$(git -C "$repository" rev-parse -q --verify "$agda^{commit}"); then
+      echo "no commit $agda in github.com/agda/agda" >&2
+      exit 2
+    fi
   fi
-  {
-    sed "s|^packages: \(.*\)$|packages: \1 $source|" cabal.project
-    if [ -f "compat/agda-$name.project" ]; then cat "compat/agda-$name.project"; fi
-  } > "$project"
+  partial=$(mktemp -d "$cache/agda-$name.XXXXXX")
+  trap 'rm -rf "$partial"' EXIT
+  git -C "$partial" init -q
+  git -C "$partial" fetch -q --depth 1 https://github.com/agda/agda "$commit"
+  git -C "$partial" checkout -q FETCH_HEAD
+  mv "$partial" "$source"
+  trap - EXIT
 fi
+
+if [ ! -f "compat/agda-$name.project" ]; then
+  echo "warning: compat/agda-$name.project does not exist, so agda-lsp is built against the API of Agda $release; if that fails, add the file, setting the flag of the compat module that fits this commit" >&2
+fi
+{
+  sed "s|^packages: \(.*\)$|packages: \1 $source|" cabal.project
+  if [ -f "compat/agda-$name.project" ]; then cat "compat/agda-$name.project"; fi
+} > "$project"
 echo "$project dist-$name $name"

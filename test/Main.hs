@@ -636,6 +636,38 @@ tests root =
           assertBool (show (folds ^. L.result)) ("FoldingRange" `isInfixOf` show (folds ^. L.result))
           assertBool (show (lights ^. L.result)) (length (show (lights ^. L.result)) > 200)
           assertBool (show (syms ^. L.result)) ("\"suc\"" `isInfixOf` show (syms ^. L.result))
+    , testCase "the outline and folds asked for during the first check come from that check" $ session root do
+        stamp <- liftIO getCurrentTime
+        liftIO . TIO.writeFile (root </> "FirstCheck.agda") . T.unlines $
+          [ "module FirstCheck where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , "open import Agda.Builtin.Equality"
+          , ""
+          , "fib : Nat → Nat"
+          , "fib zero = zero"
+          , "fib (suc zero) = suc zero"
+          , "fib (suc (suc n)) = fib n + fib (suc n)"
+          , ""
+          , "slow : fib 32 ≡ 2178309"
+          , "slow = refl"
+          , ""
+          , "data D : Set where"
+          , "  c : D"
+          , "  d : D"
+          , ""
+          , "-- " <> T.pack (show stamp)
+          ]
+        doc <- openDoc "FirstCheck.agda" agda
+        syms <- getDocumentSymbols doc
+        folds <- request SMethod_TextDocumentFoldingRange (FoldingRangeParams Nothing Nothing doc)
+        let names = case syms of
+              Right ss -> map (^. L.name) ss
+              Left ss -> map (^. L.name) ss
+            spans = either (const []) (\case InL fs -> [(f ^. L.startLine, f ^. L.endLine) | f <- fs]; _ -> []) (folds ^. L.result)
+        liftIO do
+          assertBool (show names) (all (`elem` names) ["fib", "slow", "D"])
+          assertBool (show spans) ((13, 15) `elem` spans)
     , testCase "folds follow the declarations Agda parsed" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         folds <- request SMethod_TextDocumentFoldingRange (FoldingRangeParams Nothing Nothing doc)

@@ -588,7 +588,9 @@ diagnostic s d =
 -- | The document's snapshot for its current text. While a check of the
 --   document is pending this waits for it a little, and then, like after an
 --   aborted or failed check, gives the last snapshot moved onto the current
---   text.
+--   text; before the first check of the document ends there is none, so it
+--   waits for that check, as clients ask for some things, such as the
+--   outline, only once per text.
 fromSnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 fromSnapshot srv uri k = do
   let nuri = toNormalizedUri uri
@@ -607,8 +609,10 @@ fromSnapshot srv uri k = do
     Just found -> k =<< current found
     Nothing -> inBackground do
       deadline <- liftIO (M.lookup nuri <$> readTVarIO (srvDeadlines srv))
+      earlier <- liftIO (M.member nuri <$> readTVarIO (srvSnapshots srv))
       wait <- liftIO (maybe (pure 0) (\d -> diffUTCTime d <$> getCurrentTime) deadline)
-      found <- liftIO . timeout (max 0 (round (wait * 1000000))) . atomically $ do
+      let limit = if earlier then max 0 (round (wait * 1000000)) else -1
+      found <- liftIO . timeout limit . atomically $ do
         r <- ready <$> readTVar (srvSnapshots srv) <*> readTVar (srvChecks srv)
         maybe retry pure r
       stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))

@@ -81,6 +81,19 @@ files. If that executable reports the wrong commit, set
 in use; **Agda: Choose Agda version** switches it, and offers to build a
 missing server when `agda-lsp.sourceDirectory` names this repository.
 
+A project can name its Agda in a `.agda-version` file at its root, holding a
+version or commit such as `2.9.0` or `bb9e13d`. The extension uses it unless
+the workspace's own settings name an Agda, and **Agda: Choose Agda version**
+can create or change it. For the command line, `scripts/agda` reads the same
+file (searching from the current directory upwards) and runs that version's
+`agda-lsp-VERSION --agda`, or the next `agda` on `PATH` when there is no such
+file. Link it as `agda` in a directory that comes before any other `agda`
+on `PATH`:
+
+```sh
+ln -s "$PWD/scripts/agda" DIRECTORY/agda
+```
+
 Agda records its commit only when the module holding it is compiled, so an
 incrementally rebuilt Agda can report an older commit than it was built
 from. The interface version tells them apart: it is the third field of an

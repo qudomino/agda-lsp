@@ -154,7 +154,19 @@ builds with that project in `dist-COMMIT` and installs
 `~/.local/bin/agda-lsp-COMMIT`; `scripts/test.sh --agda COMMIT` runs the tests
 against it. `agda-lsp --agda ARGS` runs the linked Agda's own command line.
 
-The extension chooses the server per workspace (`editor/vscode/src/versions.ts`):
+The extension chooses the server per workspace (`editor/vscode/src/versions.ts`),
+from the first of these that applies:
+
+- `agda-lsp.agda` or `agda-lsp.agdaVersion` set in the workspace's settings,
+  read as below.
+- A `.agda-version` file in the workspace folder or a directory above it,
+  whose first non-blank line is a version or commit (`2.9.0`, `bb9e13d`,
+  `2.9.0-bb9e13d`). The extension starts `agda-lsp-VERSION`; it passes the
+  data directory of the configured `agda` only when that executable reports
+  the same version. It watches the file and restarts when it changes.
+  `scripts/agda` reads the same file, searching from the current directory,
+  and runs `agda-lsp-VERSION --agda`, or else the next `agda` on `PATH`.
+- `agda-lsp.agda` or `agda-lsp.agdaVersion` in the user's settings:
 
 - `agda-lsp.agda` names an `agda` executable. The extension reads its commit
   from `agda --version`, starts `agda-lsp-COMMIT`, and sets `Agda_datadir` to
@@ -167,7 +179,9 @@ The extension chooses the server per workspace (`editor/vscode/src/versions.ts`)
 
 A missing server is reported with an offer to build it in a terminal
 (`agda-lsp.sourceDirectory`). The status bar shows the version in use and runs
-**Agda: Choose Agda version**, which lists the installed `agda-lsp-*`.
+**Agda: Choose Agda version**, which lists the installed `agda-lsp-*`; when a
+`.agda-version` file is in effect, choosing a server rewrites the file, and
+otherwise the command offers to create one with the version in use.
 
 ## VS Code extension
 

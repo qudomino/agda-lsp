@@ -13,6 +13,7 @@ export interface Server {
   command: string;
   env: Record<string, string>;
   label: string;
+  versionFile?: string;
 }
 
 export type Resolution = { kind: "server"; server: Server } | { kind: "missing"; id: string; label: string };
@@ -22,6 +23,31 @@ export interface Settings {
   agdaVersion: string;
   agda: string;
   env: Record<string, string>;
+  versionFile?: string;
+}
+
+export const versionFileName = ".agda-version";
+
+export function ancestors(dir: string): string[] {
+  const dirs = [path.resolve(dir)];
+  while (path.dirname(dirs[dirs.length - 1]) !== dirs[dirs.length - 1]) dirs.push(path.dirname(dirs[dirs.length - 1]));
+  return dirs;
+}
+
+export function findVersionFile(dir: string): { file: string; id: string } | undefined {
+  for (const candidate of ancestors(dir)) {
+    const file = path.join(candidate, versionFileName);
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const version = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l);
+    if (!version) throw new Error(`${file} is empty; write an Agda version or commit in it, such as 2.9.0`);
+    return { file, id: idOf(version) };
+  }
+  return undefined;
 }
 
 function output(command: string, args: string[]): Promise<string> {
@@ -81,6 +107,16 @@ function serverFor(serverPath: string, id: string): string | undefined {
 
 export async function resolve(settings: Settings): Promise<Resolution> {
   const env = { ...settings.env };
+  if (settings.versionFile) {
+    const id = settings.agdaVersion;
+    const agda = settings.agda ? await describeAgda(settings.agda).catch(() => undefined) : undefined;
+    const matching = agda?.id === id ? agda : undefined;
+    const label = matching?.label ?? id;
+    const command = serverFor(settings.serverPath, id);
+    if (!command) return { kind: "missing", id, label };
+    if (matching?.dataDir && !env.Agda_datadir) env.Agda_datadir = matching.dataDir;
+    return { kind: "server", server: { command, env, label, versionFile: settings.versionFile } };
+  }
   if (settings.agda) {
     const agda = await describeAgda(settings.agda);
     const id = settings.agdaVersion || agda.id;

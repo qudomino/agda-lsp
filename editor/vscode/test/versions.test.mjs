@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-const { idOf, resolve } = createRequire(import.meta.url)("../out/versions.js");
+const { findVersionFile, idOf, resolve } = createRequire(import.meta.url)("../out/versions.js");
 
 assert.equal(idOf("2.9.0-a0fa0bc"), "a0fa0bc");
 assert.equal(idOf("2.9.0"), "2.9.0");
@@ -40,6 +40,29 @@ assert.equal(chosen.server.command, path.join(dir, "agda-lsp-a0fa0bc"));
 
 const missing = await resolve({ ...base, agdaVersion: "1234567" });
 assert.deepEqual(missing, { kind: "missing", id: "1234567", label: "1234567" });
+
+const project = path.join(dir, "project");
+const nested = path.join(project, "src", "Deep");
+fs.mkdirSync(nested, { recursive: true });
+assert.equal(findVersionFile(nested), undefined);
+fs.writeFileSync(path.join(project, ".agda-version"), "\n  2.9.0-a0fa0bc4  \n");
+assert.deepEqual(findVersionFile(nested), { file: path.join(project, ".agda-version"), id: "a0fa0bc" });
+fs.writeFileSync(path.join(project, "src", ".agda-version"), "");
+assert.throws(() => findVersionFile(nested), /is empty/);
+fs.rmSync(path.join(project, "src", ".agda-version"));
+
+const versionFile = path.join(project, ".agda-version");
+const pinned = await resolve({ ...base, agda: path.join(dir, "agda-dev"), agdaVersion: "a0fa0bc", versionFile });
+assert.equal(pinned.server.command, path.join(dir, "agda-lsp-a0fa0bc"));
+assert.equal(pinned.server.env.Agda_datadir, "/data/dev", "the configured agda's data directory is used when it is the pinned version");
+assert.equal(pinned.server.label, "2.9.0-a0fa0bc");
+assert.equal(pinned.server.versionFile, versionFile);
+const otherAgda = await resolve({ ...base, agda: path.join(dir, "agda-dev"), agdaVersion: "bb9e13d", versionFile });
+assert.equal(otherAgda.server.command, path.join(dir, "agda-lsp-bb9e13d"));
+assert.equal(otherAgda.server.env.Agda_datadir, undefined, "another version's data directory is not used");
+assert.equal(otherAgda.server.label, "bb9e13d");
+const unbuilt = await resolve({ ...base, agdaVersion: "7654321", versionFile });
+assert.deepEqual(unbuilt, { kind: "missing", id: "7654321", label: "7654321" });
 
 fs.rmSync(dir, { recursive: true });
 console.log("versions: passed");

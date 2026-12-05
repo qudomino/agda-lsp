@@ -6,7 +6,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 import { Decorations } from "./decorations";
 import { GoalView, Goals, isAgda } from "./panel";
 import { agdaStyles, Style } from "./themeColours";
-import { installedServers, resolve, Server } from "./versions";
+import { ancestors, findVersionFile, idOf, installedServers, resolve, Server, Settings, versionFileName } from "./versions";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
@@ -39,13 +39,44 @@ function serverOptions(server: Server): ServerOptions {
   return { command: server.command, transport: TransportKind.stdio, options: { env: { ...process.env, ...server.env } } };
 }
 
-function settings() {
-  return {
+function projectDirectory(): string | undefined {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder?.uri.scheme === "file") return folder.uri.fsPath;
+  const document = vscode.window.activeTextEditor?.document;
+  return document?.uri.scheme === "file" ? path.dirname(document.uri.fsPath) : undefined;
+}
+
+function setInWorkspace(key: string): boolean {
+  const inspected = config().inspect<string>(key);
+  return Boolean(inspected?.workspaceValue || inspected?.workspaceFolderValue);
+}
+
+function settings(): Settings {
+  const configured = {
     serverPath: config().get<string>("server.path", "agda-lsp"),
     agdaVersion: config().get<string>("agdaVersion", ""),
     agda: config().get<string>("agda", ""),
     env: config().get<Record<string, string>>("server.env", {}),
   };
+  if (setInWorkspace("agda") || setInWorkspace("agdaVersion")) return configured;
+  const dir = projectDirectory();
+  const pinned = dir ? findVersionFile(dir) : undefined;
+  return pinned ? { ...configured, agdaVersion: pinned.id, versionFile: pinned.file } : configured;
+}
+
+let versionFileWatchers: vscode.Disposable[] = [];
+
+function watchVersionFiles(): void {
+  for (const watcher of versionFileWatchers) watcher.dispose();
+  const dir = projectDirectory();
+  versionFileWatchers = (dir ? ancestors(dir) : []).map((candidate) => {
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(candidate), versionFileName));
+    const changed = () => void restart();
+    watcher.onDidCreate(changed);
+    watcher.onDidChange(changed);
+    watcher.onDidDelete(changed);
+    return watcher;
+  });
 }
 
 interface HoverSegment {
@@ -129,9 +160,22 @@ async function chooseAgda(): Promise<void> {
       const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Use this agda" });
       if (picked?.[0]) await set("", picked[0].fsPath);
     } },
-    ...servers.map((s) => ({ label: `Agda ${s.id}`, description: s.path, action: () => config().update("agdaVersion", s.id, target) })),
+    ...servers.map((s) => ({
+      label: `Agda ${s.id}`,
+      description: s.path,
+      action: async () => {
+        if (current?.versionFile) fs.writeFileSync(current.versionFile, `${s.id}\n`);
+        else await config().update("agdaVersion", s.id, target);
+      },
+    })),
     { label: "Default", description: config().get<string>("server.path", "agda-lsp"), action: () => set("", "") },
   ];
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (current && !current.versionFile && current.label && folder?.uri.scheme === "file" && !setInWorkspace("agda") && !setInWorkspace("agdaVersion")) {
+    const file = path.join(folder.uri.fsPath, versionFileName);
+    const id = idOf(current.label);
+    items.push({ label: `Pin Agda ${id} in ${versionFileName}`, description: file, action: async () => fs.writeFileSync(file, `${id}\n`) });
+  }
   const pick = await vscode.window.showQuickPick(items, { placeHolder: current ? `In use: Agda ${current.label}` : "Agda version for this workspace" });
   if (pick) await pick.action();
 }
@@ -177,6 +221,7 @@ function watchServer(binary: string): void {
 }
 
 async function start(): Promise<void> {
+  watchVersionFiles();
   let resolved;
   try {
     resolved = await resolve(settings());
@@ -194,7 +239,7 @@ async function start(): Promise<void> {
   current = resolved.server;
   if (status) {
     status.text = current.label ? `Agda ${current.label}` : "Agda";
-    status.tooltip = `agda-lsp: ${current.command}`;
+    status.tooltip = `agda-lsp: ${current.command}${current.versionFile ? `\nVersion from ${current.versionFile}` : ""}`;
   }
   watchServer(current.command);
   client = new LanguageClient("agda-lsp", "Agda", serverOptions(current), clientOptions);
@@ -431,7 +476,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "agda-lsp.chooseAgda";
   status.text = "Agda";
-  context.subscriptions.push(status);
+  context.subscriptions.push(status, { dispose: () => versionFileWatchers.forEach((w) => w.dispose()) });
   const showStatus = () => {
     const active = isAgda(vscode.window.activeTextEditor?.document);
     void vscode.commands.executeCommand("setContext", "agda-lsp.active", active);

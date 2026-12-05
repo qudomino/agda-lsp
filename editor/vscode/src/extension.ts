@@ -274,6 +274,9 @@ async function goals(editor: vscode.TextEditor): Promise<Goals | undefined> {
   });
 }
 
+// agda-mode shows the results of these commands as they are when no prefix is given (agda2-mode.el, agda2-maybe-normalised-asis).
+const asIsWithoutPrefix = new Set(["helperFunction", "autoOne", "autoAll", "metas", "solveAll"]);
+
 async function run(command: string, args: Args = {}): Promise<void> {
   const editor = agdaEditor();
   if (!editor || !client?.isRunning()) return;
@@ -285,7 +288,7 @@ async function run(command: string, args: Args = {}): Promise<void> {
         uri: client.code2ProtocolConverter.asUri(editor.document.uri),
         position: client.code2ProtocolConverter.asPosition(editor.selection.active),
         command,
-        rewrite: args.rewrite ?? currentRewrite(),
+        rewrite: args.rewrite ?? (asIsWithoutPrefix.has(command) ? "AsIs" : currentRewrite()),
         computeMode: args.computeMode ?? config().get<string>("computeMode", "DefaultCompute"),
         expr: args.expr,
         backend: args.backend ?? config().get<string>("backend", "GHC"),

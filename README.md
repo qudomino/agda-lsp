@@ -164,7 +164,9 @@ shortcut is turned off in System Settings → Keyboard → Keyboard Shortcuts �
 Input Sources.
 
 The normalisation of goals and types is the setting `agda-lsp.rewrite`, also
-chosen in the panel. A key binding can pass another one to a command:
+chosen in the panel. As in the Emacs mode, show goals, auto, solve (outside a
+goal) and the helper function type show their results as they are unless a
+normalisation is asked for. A key binding can pass another one to a command:
 
 ```json
 { "key": "ctrl+u ctrl+c ctrl+,", "command": "agda-lsp.goalTypeContext", "args": { "rewrite": "Normalised" } }

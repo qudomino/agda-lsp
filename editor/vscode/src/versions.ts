@@ -83,10 +83,12 @@ export async function resolve(settings: Settings): Promise<Resolution> {
   const env = { ...settings.env };
   if (settings.agda) {
     const agda = await describeAgda(settings.agda);
-    const command = serverFor(settings.serverPath, agda.id);
-    if (!command) return { kind: "missing", id: agda.id, label: agda.label };
+    const id = settings.agdaVersion || agda.id;
+    const label = settings.agdaVersion ? `${agda.label.replace(/-[0-9a-f]{7,}$/, "")}-${settings.agdaVersion}` : agda.label;
+    const command = serverFor(settings.serverPath, id);
+    if (!command) return { kind: "missing", id, label };
     if (agda.dataDir && !env.Agda_datadir) env.Agda_datadir = agda.dataDir;
-    return { kind: "server", server: { command, env, label: agda.label } };
+    return { kind: "server", server: { command, env, label } };
   }
   if (settings.agdaVersion) {
     const command = serverFor(settings.serverPath, settings.agdaVersion);

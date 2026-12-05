@@ -129,7 +129,7 @@ async function chooseAgda(): Promise<void> {
       const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Use this agda" });
       if (picked?.[0]) await set("", picked[0].fsPath);
     } },
-    ...servers.map((s) => ({ label: `Agda ${s.id}`, description: s.path, action: () => set(s.id, "") })),
+    ...servers.map((s) => ({ label: `Agda ${s.id}`, description: s.path, action: () => config().update("agdaVersion", s.id, target) })),
     { label: "Default", description: config().get<string>("server.path", "agda-lsp"), action: () => set("", "") },
   ];
   const pick = await vscode.window.showQuickPick(items, { placeHolder: current ? `In use: Agda ${current.label}` : "Agda version for this workspace" });

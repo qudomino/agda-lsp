@@ -26,6 +26,13 @@ assert.equal(matched.server.command, path.join(dir, "agda-lsp-a0fa0bc"));
 assert.equal(matched.server.env.Agda_datadir, "/data/dev");
 assert.equal(matched.server.label, "2.9.0-a0fa0bc");
 
+const overridden = await resolve({ ...base, agda: path.join(dir, "agda-dev"), agdaVersion: "bb9e13d" });
+assert.deepEqual(overridden, { kind: "missing", id: "bb9e13d", label: "2.9.0-bb9e13d" });
+script(path.join(dir, "agda-lsp-bb9e13d"), "true");
+const corrected = await resolve({ ...base, agda: path.join(dir, "agda-dev"), agdaVersion: "bb9e13d" });
+assert.equal(corrected.server.command, path.join(dir, "agda-lsp-bb9e13d"));
+assert.equal(corrected.server.env.Agda_datadir, "/data/dev");
+
 const chosen = await resolve({ ...base, agdaVersion: "a0fa0bc" });
 assert.equal(chosen.kind, "server");
 assert.equal(chosen.server.command, path.join(dir, "agda-lsp-a0fa0bc"));

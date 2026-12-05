@@ -90,8 +90,10 @@ moved onto the failed check's text: the goals, the outline, the variables,
 and, for each token the failed check left without a definition site, the
 site and kind of the successful check's token at the same place, plus that
 check's tokens where the failed check found none. Agda's commands then run
-in the state of the successful check, so the ranges they return (a case
-split's clause) are moved onto the current text before they are edited.
+in the state of the successful check, whose text may be older than the
+document's, as it also is after typing inside a hole, which is not checked
+again; the ranges Agda's state gives (a case split's clause) are therefore
+moved onto the current text before they are edited.
 Rename refuses in a document with errors, whose uses of a name are not all
 known.
 

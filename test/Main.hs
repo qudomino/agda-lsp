@@ -1050,6 +1050,17 @@ tests root =
         _ <- run doc (positionOf "{! !}" text) "makeCase" []
         after <- documentContents doc
         liftIO (assertBool (T.unpack after) ("\ninv : pol → pol\ninv x = ?\n\nnext" `T.isInfixOf` after))
+    , testCase "case split on a variable typed into the hole replaces the whole clause" $ session root do
+        liftIO (TIO.writeFile (root </> "Typed.agda") "module Typed where\n\ndata pol : Set where\n  ⊕ ⊖ : pol\n\ninv : pol → pol\ninv x = {! !}\n")
+        (doc, _) <- openChecked "Typed.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 6 11) (Position 6 11)) Nothing "x "))]
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! x !}" text) "makeCase" []
+        diags <- recheck
+        after <- documentContents doc
+        liftIO do
+          assertEqual (T.unpack after) [] [d ^. L.message | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error]
+          assertBool (T.unpack after) ("\ninv ⊕ = ?\ninv ⊖ = ?\n" `T.isSuffixOf` after)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

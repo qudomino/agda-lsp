@@ -1275,9 +1275,9 @@ runCommand srv uri pos r = do
                 | otherwise -> do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
                       isolated = if compiling then localStateCommandM else id
-                  good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
-                  toCurrent <- case good of
-                    Just g | not (snapLoaded s) -> liftIO (moveRange <$> moveSince srv nuri (snapVersion s) (indexedText ti) g)
+                  checkedText <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
+                  toCurrent <- case checkedText of
+                    Just g | snapVersion g /= snapVersion s -> liftIO (moveRange <$> moveSince srv nuri (snapVersion s) (indexedText ti) g)
                     _ -> pure Just
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)

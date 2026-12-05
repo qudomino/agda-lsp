@@ -78,8 +78,8 @@ interface NameInfo {
 
 type Incoming =
   | { kind: "styles"; styles: Record<string, Style> }
-  | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; file: string }
-  | { kind: "display"; display: Display }
+  | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string }
+  | { kind: "display"; uri: string; display: Display }
   | { kind: "description"; id: number; info: NameInfo | null };
 
 type Outgoing =
@@ -103,8 +103,8 @@ interface Tooltip {
 
 interface State {
   styles: Record<string, Style>;
-  view?: { goals: Goals; goal: GoalDetails | null; rewrite: string; file: string };
-  display?: Display;
+  view?: { goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string };
+  display?: { uri: string; display: Display };
   tooltip?: Tooltip;
 }
 
@@ -119,7 +119,7 @@ function reduce(state: State, action: Action): State {
     case "goals":
       return { ...state, view: action, tooltip: undefined };
     case "display":
-      return { ...state, display: action.display, tooltip: undefined };
+      return { ...state, display: action.display.kind === "Loaded" ? undefined : { uri: action.uri, display: action.display }, tooltip: undefined };
     case "hover":
       return { ...state, tooltip: action.tooltip };
     case "leave":
@@ -336,7 +336,7 @@ function Panel() {
       <h3>Goals</h3>
       {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
       {view ? <Problems goals={view.goals} /> : null}
-      {state.display ? <Output display={state.display} styles={state.styles} dispatch={dispatch} /> : null}
+      {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} styles={state.styles} dispatch={dispatch} /> : null}
       {state.tooltip ? (
         <div class="tooltip" style={{ left: `${state.tooltip.left}px`, top: `${state.tooltip.top}px` }}>
           {state.tooltip.info === undefined ? "…" : state.tooltip.info ? `${state.tooltip.info.name} : ${state.tooltip.info.type}\n${state.tooltip.info.kind}` : "No information."}

@@ -31,7 +31,8 @@ function config(): vscode.WorkspaceConfiguration {
 }
 
 function serverOptions(): ServerOptions {
-  return { command: config().get<string>("server.path", "agda-lsp"), transport: TransportKind.stdio };
+  const env = { ...process.env, ...config().get<Record<string, string>>("server.env", {}) };
+  return { command: config().get<string>("server.path", "agda-lsp"), transport: TransportKind.stdio, options: { env } };
 }
 
 const clientOptions: LanguageClientOptions = {
@@ -91,7 +92,7 @@ async function start(): Promise<void> {
       decorations?.refreshVisible();
     });
     client.onNotification("agda/display", (p: { uri: string; display: unknown }) => {
-      view?.showDisplay(p.display);
+      view?.showDisplay(p.uri, p.display);
       copyHelper(p.display);
     });
     view?.refreshSoon();

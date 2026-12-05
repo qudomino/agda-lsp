@@ -145,6 +145,14 @@
           },
           "default": [],
           "markdownDescription": "Command-line options for Agda, as for `agda` itself (the Emacs mode's `agda2-program-args`), e.g. `[\"--no-termination-check\"]`. Changing them checks every open document again."
+        },
+        "agda-lsp.server.env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "markdownDescription": "Environment variables for the server, e.g. `{\"Agda_datadir\": \"…\"}` to use the primitive library of another Agda build (`agda --print-agda-data-dir`), so that both share interface files."
         }
       }
     },

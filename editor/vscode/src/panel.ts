@@ -98,8 +98,8 @@ export class GoalView implements vscode.WebviewViewProvider {
     this.timer = setTimeout(() => void this.refresh(), 100);
   }
 
-  showDisplay(display: unknown): void {
-    void this.view?.webview.postMessage({ kind: "display", display });
+  showDisplay(uri: string, display: unknown): void {
+    void this.view?.webview.postMessage({ kind: "display", uri, display });
   }
 
   async refresh(): Promise<void> {
@@ -115,7 +115,7 @@ export class GoalView implements vscode.WebviewViewProvider {
       const goal = goals.current === null ? null : await c.sendRequest<unknown>("agda/goal", { textDocument, position, rewrite });
       if (generation !== this.generation) return;
       this.shown = { uri: editor.document.uri, goals };
-      this.lastShown = { kind: "goals", goals, goal, rewrite, file: vscode.workspace.asRelativePath(editor.document.uri) };
+      this.lastShown = { kind: "goals", goals, goal, rewrite, uri: textDocument.uri, file: vscode.workspace.asRelativePath(editor.document.uri) };
       void this.view.webview.postMessage(this.lastShown);
     } catch {
       return;

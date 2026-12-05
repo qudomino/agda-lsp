@@ -11,7 +11,7 @@ const post = (data) => window.dispatchEvent(new window.MessageEvent("message", {
 await new Promise((r) => setTimeout(r, 200));
 const seg = (text, extra = {}) => ({ text, ...extra });
 post({ kind: "styles", styles: { type: { colour: "#91d68b" } } });
-post({ kind: "goals", rewrite: "Simplified", file: "Demo.agda", goal: { goal: 0, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } }), seg("\n"), seg("Context", { role: "heading" }), seg("\nm : "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } })] } }] }, goals: { goals: [{ id: 0, range: { start: { line: 3, character: 2 }, end: { line: 3, character: 7 } }, type: "ℕ" }], current: 0, loaded: true, checking: false, diagnostics: [] } });
+post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "Demo.agda", goal: { goal: 0, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } }), seg("\n"), seg("Context", { role: "heading" }), seg("\nm : "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } })] } }] }, goals: { goals: [{ id: 0, range: { start: { line: 3, character: 2 }, end: { line: 3, character: 7 } }, type: "ℕ" }], current: 0, loaded: true, checking: false, diagnostics: [] } });
 await new Promise((r) => setTimeout(r, 200));
 const body = document.body;
 const names = body.querySelectorAll(".name");
@@ -25,10 +25,16 @@ assert.deepEqual({ ...describe, id: 0 }, { kind: "describe", id: 0, module: "Nat
 post({ kind: "description", id: describe.id, info: { name: "Nat.ℕ", type: "Set", kind: "data" } });
 await new Promise((r) => setTimeout(r, 200));
 assert.equal(body.querySelector(".tooltip")?.textContent, "Nat.ℕ : Set\ndata", "the tooltip shows the type");
-post({ kind: "goals", rewrite: "Simplified", file: "Demo.agda", goal: null, goals: { goals: [], current: null, loaded: true, checking: false } });
+post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "Demo.agda", goal: null, goals: { goals: [], current: null, loaded: true, checking: false } });
 await new Promise((r) => setTimeout(r, 200));
 assert.equal(body.querySelector(".tooltip"), null, "new content clears the tooltip");
 names[0].dispatchEvent(new window.MouseEvent("click"));
 assert.deepEqual(sent.find((m) => m.kind === "open"), { kind: "open", file: "/x/Nat.agda", offset: 24 }, "clicking opens the definition");
+post({ kind: "display", uri: "file:///x/Demo.agda", display: { kind: "Failure", message: "about Demo" } });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(body.textContent.includes("about Demo"), "output of the document is shown");
+post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Other.agda", file: "Other.agda", goal: null, goals: { goals: [], current: null, loaded: true, checking: false } });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(!body.textContent.includes("about Demo"), "output of another document is not shown");
 console.log("panel: passed");
 await window.happyDOM.close();

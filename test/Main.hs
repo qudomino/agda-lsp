@@ -25,6 +25,7 @@ import Language.LSP.Protocol.Message
 import Language.LSP.Protocol.Types
 import Language.LSP.Test
 import System.Directory
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Environment (setEnv)
 import System.FilePath ((</>))
 import Test.Tasty
@@ -584,6 +585,21 @@ tests root =
         liftIO (TIO.writeFile (root </> "Crlf.agda") "module Crlf where\r\n\r\nopen import Nat\r\n\r\nbad : ℕ\r\nbad = zeroo\r\n")
         (_, diags) <- openChecked "Crlf.agda"
         liftIO $ assertBool (show diags) (any (\d -> d ^. L.range . L.start == Position 5 6) diags)
+    , testCase "a definition in another CRLF file is found at its place" $ session root do
+        liftIO (TIO.writeFile (root </> "CrA.agda") "module CrA where\r\n\r\ndata T : Set where\r\n\r\n  tt : T\r\n")
+        liftIO (TIO.writeFile (root </> "CrB.agda") "module CrB where\r\n\r\nopen import CrA\r\n\r\nx : T\r\nx = tt\r\n")
+        (doc, _) <- openChecked "CrB.agda"
+        defs <- getDefinitions doc (Position 5 4)
+        case defs of
+          InL (Definition (InR [Location uri range])) -> liftIO do
+            assertBool (show uri) ("CrA.agda" `T.isSuffixOf` getUri uri)
+            assertEqual "position of tt" (Position 4 2) (range ^. L.start)
+          other -> liftIO (assertFailure (show other))
+    , testCase "the interface written for a CRLF file is accepted by Agda's command line" $ do
+        TIO.writeFile (root </> "CrC.agda") "module CrC where\r\n\r\ndata U : Set where\r\n  u : U\r\n"
+        session root (openChecked "CrC.agda" >> pure ())
+        (_, out, err) <- readCreateProcessWithExitCode ((proc "agda-lsp" ["--agda", "CrC.agda"]) {cwd = Just root}) ""
+        assertBool (out <> err) (not ("Checking CrC" `isInfixOf` out))
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

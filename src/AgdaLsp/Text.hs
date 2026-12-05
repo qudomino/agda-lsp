@@ -2,10 +2,10 @@
 --   offsets, lines and columns) and in LSP's (0-based lines, UTF-16 columns).
 module AgdaLsp.Text
   ( TextIndex
+  , agdaText
   , indexText
   , indexedText
   , offsetToPosition
-  , lineColToPosition
   , positionToOffset
   , rangeOfOffsets
   , sliceOffsets
@@ -22,24 +22,60 @@ module AgdaLsp.Text
 
 import Control.Monad ((>=>))
 import Data.Char (ord)
+import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Language.LSP.Protocol.Types (Position (..), Range (..))
 
+-- | A document's text as Agda reads it ('agdaText'), with its lines as the
+--   editor has them. Offsets are into Agda's text; positions are the
+--   editor's (lines end at @\\n@, @\\r\\n@ or @\\r@).
 data TextIndex = TextIndex
   { tiText :: T.Text
   , tiLines :: V.Vector T.Text
   , tiStarts :: V.Vector Int
   , tiByStart :: M.Map Int Int
+  , tiAgdaCRLF :: IM.IntMap Int
+  , tiEditorCRLF :: IM.IntMap Int
   }
 
-indexText :: T.Text -> TextIndex
-indexText t = TextIndex t (V.fromList ls) (V.fromList starts) (M.fromList (zip starts [0 ..]))
+-- | 'Agda.Utils.IO.UTF8.convertLineEndings' (not exported), which Agda
+--   applies to every file it reads, so that offsets and source hashes agree
+--   with Agda's.
+agdaText :: T.Text -> T.Text
+agdaText = T.map convert . T.replace "\r\n" "\n"
   where
-    ls = T.splitOn "\n" t
-    starts = scanl (\s l -> s + T.length l + 1) 1 ls
+    convert = \case
+      '\r' -> '\n'
+      '\f' -> '\n'
+      '\x0085' -> '\n'
+      '\x2028' -> '\n'
+      '\x2029' -> '\n'
+      c -> c
+
+indexText :: T.Text -> TextIndex
+indexText t = TextIndex (agdaText t) (V.fromList (map fst ls)) (V.fromList starts) (M.fromList (zip starts [0 ..])) agdaCRLF editorCRLF
+  where
+    ls = editorLines t
+    starts = scanl (\s (l, end) -> s + T.length l + end) 1 ls
+    crlfs = [s + T.length l + 1 | (s, (l, 2)) <- zip starts ls]
+    editorCRLF = IM.fromList (zip crlfs [1 ..])
+    agdaCRLF = IM.fromList [(q - i, i) | (q, i) <- zip crlfs [1 ..]]
+
+editorLines :: T.Text -> [(T.Text, Int)]
+editorLines t = case T.break (\c -> c == '\n' || c == '\r') t of
+  (l, rest) -> case T.uncons rest of
+    Nothing -> [(l, 0)]
+    Just ('\r', rest') | Just ('\n', rest'') <- T.uncons rest' -> (l, 2) : editorLines rest''
+    Just (_, rest') -> (l, 1) : editorLines rest'
+
+toEditor :: TextIndex -> Int -> Int
+toEditor ti off = off + maybe 0 snd (IM.lookupLT off (tiAgdaCRLF ti))
+
+fromEditor :: TextIndex -> Int -> Int
+fromEditor ti off = off - maybe 0 snd (IM.lookupLE off (tiEditorCRLF ti))
 
 indexedText :: TextIndex -> T.Text
 indexedText = tiText
@@ -54,19 +90,17 @@ utf16Length :: T.Text -> Int
 utf16Length = T.foldl' (\n c -> n + if ord c > 0xFFFF then 2 else 1) 0
 
 offsetToPosition :: TextIndex -> Int -> Position
-offsetToPosition ti off = case M.lookupLE off (tiByStart ti) of
+offsetToPosition ti agdaOff = case M.lookupLE off (tiByStart ti) of
   Nothing -> Position 0 0
   Just (start, l) -> Position (fromIntegral l) (fromIntegral (utf16Length (T.take (off - start) (lineText ti l))))
-
-lineColToPosition :: TextIndex -> Int -> Int -> Position
-lineColToPosition ti line col =
-  Position (fromIntegral (line - 1)) (fromIntegral (utf16Length (T.take (col - 1) (lineText ti (line - 1)))))
+  where
+    off = toEditor ti agdaOff
 
 positionToOffset :: TextIndex -> Position -> Int
 positionToOffset ti (Position l c) =
   let line = fromIntegral l
-      start = fromMaybe (T.length (tiText ti) + 1) (tiStarts ti V.!? line)
-   in start + codePoints (fromIntegral c :: Int) (lineText ti line)
+      start = fromMaybe (maybe 1 (\(s, _) -> s + T.length (lineText ti (V.length (tiLines ti) - 1))) (M.lookupMax (tiByStart ti))) (tiStarts ti V.!? line)
+   in fromEditor ti (start + codePoints (fromIntegral c :: Int) (lineText ti line))
   where
     codePoints n t = go 0 0 (T.unpack t)
       where
@@ -126,10 +160,13 @@ applyChanges :: T.Text -> [Either (Position, Position, T.Text) T.Text] -> (T.Tex
 applyChanges = go (Move Just Just)
   where
     go move text [] = (text, move)
-    go move text (Right whole : rest) = go (move `andThen` fst (remapping text whole)) whole rest
+    go move text (Right whole : rest) = go (move `andThen` fst (remapping (agdaText text) (agdaText whole))) whole rest
     go move text (Left (from, to, new) : rest) =
       let ti = indexText text
-          a = positionToOffset ti from
-          b = max a (positionToOffset ti to)
+          editorOffset p = toEditor ti (positionToOffset ti p)
+          a = editorOffset from
+          b = max a (editorOffset to)
           text' = T.take (a - 1) text <> new <> T.drop (b - 1) text
-       in go (move `andThen` replacement a b (T.length new)) text' rest
+          (agdaMove, _) = remapping (agdaText text) (agdaText text')
+          simple = not (T.any (`elem` ['\r', '\n']) (T.take 1 (T.drop (a - 2) text) <> new <> T.take 1 (T.drop (b - 1) text)))
+       in go (move `andThen` (if simple then replacement (fromEditor ti a) (fromEditor ti b) (T.length new) else agdaMove)) text' rest

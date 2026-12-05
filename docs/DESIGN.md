@@ -56,9 +56,14 @@ references, semantic tokens, symbols, completion, the goals panel) are answered
 from the latest snapshot without waiting for the worker.
 
 - **Text**: the checked text, for converting Agda's positions (1-based code
-  point offsets, line and column) to LSP positions (0-based, UTF-16 code
-  units). Agda sources use characters outside the BMP (`𝔹`, `𝟘`), so the two
-  differ.
+  point offsets) to LSP positions (0-based, UTF-16 code units). Agda sources
+  use characters outside the BMP (`𝔹`, `𝟘`), so the two differ. Agda reads
+  every file with its line endings converted (`\r\n`, `\r`, form feed and
+  the Unicode line separators become `\n`), so the server gives it the
+  editor's text converted the same way, and its offsets are into that text;
+  positions are computed from the editor's own lines, which end at `\n`,
+  `\r\n` or `\r`. Otherwise offsets in other files, read by Agda, and the
+  source hashes in the interfaces written would not match.
 - **Tokens**: Agda's highlighting (`stSyntaxInfo`): per range, the aspect
   (keyword, name kind, …), other aspects (unsolved meta, termination problem,
   …) and the definition site of names.

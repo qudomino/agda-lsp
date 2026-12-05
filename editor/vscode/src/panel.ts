@@ -171,7 +171,7 @@ async function openAt(file: string, offset: number): Promise<void> {
   let index = 0;
   let codePoints = 1;
   while (index < text.length && codePoints < offset) {
-    index += text.codePointAt(index)! > 0xffff ? 2 : 1;
+    index += text.startsWith("\r\n", index) ? 2 : text.codePointAt(index)! > 0xffff ? 2 : 1;
     codePoints++;
   }
   const position = document.positionAt(index);

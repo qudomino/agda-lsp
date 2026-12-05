@@ -44,7 +44,8 @@ import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.Text.IO qualified as T
+import Data.ByteString qualified as BS
+import Data.Text.Encoding qualified as TE
 import Language.LSP.Protocol.Lens qualified as L
 import Language.LSP.Protocol.Message hiding (Request)
 import Language.LSP.Protocol.Types hiding (Edit)
@@ -608,7 +609,7 @@ movedTo srv nuri version text s = do
       tracked = do
         e <- edits
         if consistent e then chain (snapVersion s) (dropWhile (\(a, _, _) -> a /= snapVersion s) (reverse (edMoves e))) else Nothing
-      move = fromMaybe (fst (remapping (indexedText (snapText s)) text)) tracked
+      move = fromMaybe (fst (remapping (indexedText (snapText s)) (agdaText text))) tracked
   pure (remapSnapshot move version text s)
 
 anySnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
@@ -765,7 +766,7 @@ siteLocation srv site = case dsFile site of
       (_, Just s) -> pure (Just (snapText s))
       _ -> liftIO do
         exists <- doesFileExist file
-        if exists then Just . indexText <$> T.readFile file else pure Nothing
+        if exists then either (const Nothing) (Just . indexText) . TE.decodeUtf8' <$> BS.readFile file else pure Nothing
     pure (fmap (\t -> let p = offsetToPosition t (dsPos site) in Location uri (Range p p)) ti)
 
 foldingRanges :: Snapshot -> [FoldingRange]

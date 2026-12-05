@@ -171,12 +171,12 @@ remapSnapshot move version text s =
 
 editInsideGoal :: Int32 -> T.Text -> Snapshot -> Maybe Snapshot
 editInsideGoal version text s = do
-  let (move, (from, to)) = remapping (indexedText (snapText s)) text
+  let (move, (from, to)) = remapping (indexedText (snapText s)) (agdaText text)
   g <- case [g | g <- snapGoals s, goalFrom g + 2 <= from, to <= goalTo g - 2] of
     g : _ -> Just g
     [] -> Nothing
   (a, b) <- moveRange move (goalFrom g, goalTo g)
-  let hole = T.take (b - a) (T.drop (a - 1) text)
+  let hole = T.take (b - a) (T.drop (a - 1) (agdaText text))
       inner = T.drop 2 (T.dropEnd 2 hole)
   if "{!" `T.isPrefixOf` hole && "!}" `T.isSuffixOf` hole && not ("{!" `T.isInfixOf` inner) && not ("!}" `T.isInfixOf` inner)
     then Just (remapSnapshot move version text s)
@@ -389,7 +389,7 @@ failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> HighlightingInfo -> Ma
 failedSnapshot file version text err shown previous = do
   modules <- moduleFiles
   fp <- liftIO (absolute file)
-  lexical <- generateTokenInfoFromSource (P.mkRangeFile fp Nothing) (T.unpack text) `catchError` \_ -> pure mempty
+  lexical <- generateTokenInfoFromSource (P.mkRangeFile fp Nothing) (T.unpack (agdaText text)) `catchError` \_ -> pure mempty
   let tokens = highlighting modules (shown <> lexical)
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty

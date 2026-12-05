@@ -43,7 +43,8 @@ import Control.Exception (IOException, bracket_, finally, onException, try)
 import Control.Monad (when)
 import Control.Monad.Except (throwError)
 import Data.ByteString qualified as BS
-import Data.Text.IO qualified as TIO
+import Data.Text.Encoding qualified as TE
+import AgdaLsp.Text (agdaText)
 import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets, lift, modify, runStateT)
@@ -160,12 +161,13 @@ loadText args file text = do
       if exists then getModificationTime f else getClockTime
 
 checkText :: [String] -> AbsolutePath -> CommandLineOptions -> T.Text -> TCM (TopLevelModuleName, CheckResult)
-checkText args fp opts0 text = do
+checkText args fp opts0 editorText = do
   sf <- srcFromPath fp
   iface <- filePath <$> toIFile sf
-  onDisk <- liftIO (either (const Nothing) Just <$> (try (TIO.readFile (filePath fp)) :: IO (Either IOException T.Text)))
+  onDisk <- liftIO (either (const Nothing) (either (const Nothing) (Just . agdaText) . TE.decodeUtf8') <$> (try (BS.readFile (filePath fp)) :: IO (Either IOException BS.ByteString)))
   previous <- liftIO (readIfPresent iface)
-  let restore = when (onDisk /= Just text) (liftIO (putBack iface previous))
+  let text = agdaText editorText
+      restore = when (onDisk /= Just text) (liftIO (putBack iface previous))
   (check sf `catchError` \e -> restore >> throwError e) <* restore
   where
     readIfPresent f = do
@@ -177,7 +179,7 @@ checkText args fp opts0 text = do
         exists <- doesFileExist f
         when exists (removeFile f)
     check sf = do
-      src <- parseSourceText fp sf text
+      src <- parseSourceText fp sf (agdaText editorText)
       warnings <- useTC stTCWarnings
       backends <- getBackends
       let (z, warns) = runOptM (parseBackendOptions backends args opts0)

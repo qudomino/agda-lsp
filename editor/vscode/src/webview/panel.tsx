@@ -83,7 +83,11 @@ function modeLabel(mode: { rewrite?: string; computeMode?: string }): string | u
 
 function Mode({ of }: { of: { rewrite?: string; computeMode?: string } }) {
   const label = modeLabel(of);
-  return label ? <span class="mode" title={of.rewrite ? "Normalisation" : "Compute mode"}>{label}</span> : null;
+  return label ? (
+    <span class="tag mode" title={of.rewrite ? "Normalisation" : "Compute mode"}>
+      {label}
+    </span>
+  ) : null;
 }
 
 type Display =
@@ -323,7 +327,8 @@ function Problems({ goals }: { goals: Goals }) {
       <h3>Errors and warnings</h3>
       {diagnostics.map((d, i) => (
         <pre key={i} class={d.severity === "SevError" ? "error" : "warning"}>
-          {(d.range ? `${d.range.start.line + 1}:${d.range.start.character + 1} ` : "") + d.message}
+          {d.range ? <span class="place">{`${d.range.start.line + 1}:${d.range.start.character + 1}`}</span> : null}
+          {d.message}
         </pre>
       ))}
     </>
@@ -384,9 +389,19 @@ function Panel() {
   return (
     <>
       <header>
-        <span class={`status${view && !view.goals.loaded && !view.goals.checking && !view.goals.outdated ? " error" : ""}`}>
-          {view ? view.file + (view.goals.checking ? " · checking…" : view.goals.outdated ? " · not checked since the last change" : view.goals.loaded ? " · checked" : " · has errors") : ""}
-        </span>
+        {view ? (
+          <>
+            <span class="file" title={view.file}>
+              {view.file.split("/").pop()}
+            </span>
+            <span
+              class={`tag${!view.goals.loaded && !view.goals.checking && !view.goals.outdated ? " error" : ""}`}
+              title={view.goals.outdated ? "Not checked since the last change" : undefined}
+            >
+              {view.goals.checking ? "checking" : view.goals.outdated ? "changed" : view.goals.loaded ? "checked" : "has errors"}
+            </span>
+          </>
+        ) : null}
         <select title="Normalisation" value={view?.rewrite} onChange={(e) => vscode.postMessage({ kind: "rewrite", value: (e.currentTarget as HTMLSelectElement).value })}>
           <option value="AsIs">As is</option>
           <option value="Instantiated">Instantiated</option>

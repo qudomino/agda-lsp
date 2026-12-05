@@ -4,13 +4,16 @@
 module AgdaLsp.Server (run) where
 
 import Agda.Interaction.Base (ComputeMode (..), Interaction' (..), Rewrite (..))
-import Agda.Interaction.Command (CommandM)
+import Agda.Interaction.Command (CommandM, localStateCommandM)
+import Agda.Syntax.Position qualified as P
+import Agda.Utils.FileName (filePath)
+import Agda.Utils.Maybe.Strict qualified as Strict
 import Agda.Interaction.JSON (encodeTCM)
 import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Aspect qualified as Asp
-import Agda.TypeChecking.Monad (InteractionPoint (..), lookupInteractionPoint)
+import Agda.TypeChecking.Monad (InteractionPoint (..), getInteractionPoints, lookupInteractionPoint)
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.Render (displayDoc, nameAt, segmentsJSON, siteKinds)
@@ -65,6 +68,7 @@ data Server = Server
   , srvChecks :: MVar (M.Map NormalizedUri (Async ()))
   , srvCommand :: MVar (Maybe (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
+  , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
   }
 
 type Lsp = LspM Config
@@ -72,7 +76,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newMVar M.empty <*> newMVar Nothing <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -109,8 +113,20 @@ handlers srv =
     , notificationHandler SMethod_TextDocumentDidClose \msg -> closed srv (msg ^. L.params . L.textDocument . L.uri)
     , requestHandler SMethod_TextDocumentHover \req respond -> do
         let p = req ^. L.params
-        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
-          respond . Right . maybe (InR Null) InL $ found >>= \s -> hoverAt s (positionToOffset (snapText s) (p ^. L.position))
+            uri = p ^. L.textDocument . L.uri
+        fromSnapshot srv uri \found -> case found of
+          Nothing -> respond (Right (InR Null))
+          Just s -> do
+            let off = positionToOffset (snapText s) (p ^. L.position)
+            case tokenAt s off of
+              Just t
+                | tokAspect t == Just (Asp.Name (Just Asp.Bound) False) || tokAspect t == Just (Asp.Name (Just Asp.Bound) True)
+                , Nothing <- boundType s t
+                , Nothing <- goalAt s off ->
+                    inBackground do
+                      probed <- probeType srv uri s t
+                      respond (Right (maybe (InR Null) InL (hoverAt s probed off)))
+              _ -> respond (Right (maybe (InR Null) InL (hoverAt s Nothing off)))
     , requestHandler SMethod_TextDocumentDefinition \req respond -> do
         let p = req ^. L.params
         fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
@@ -405,8 +421,46 @@ context g
   | null (goalContext' g) = ""
   | otherwise = "\n\n```agda\n" <> T.intercalate "\n" [x <> " : " <> t | (x, t) <- goalContext' g] <> "\n```"
 
-hoverAt :: Snapshot -> Int -> Maybe Hover
-hoverAt s off = case goalAt s off of
+probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe T.Text)
+probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
+  (Just file, Just site) -> do
+    let key = (toNormalizedUri uri, snapVersion s, dsPos site)
+        name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
+        uses = [u | u <- IM.elems (snapTokens s), tokDef u == Just site, not (tokHere u)]
+    cached <- liftIO (M.lookup key <$> readTVarIO (srvProbes srv))
+    case (cached, if tokHere t then take 1 uses else [t]) of
+      (Just ty, _) -> pure ty
+      (Nothing, u : _) -> do
+        args <- cfgAgdaArgs <$> getConfig
+        let text = indexedText (snapText s)
+            probe = T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text
+        found <- liftIO . try . inDocument (srvSession srv) file . localStateCommandM $ do
+          r <- loadText args file probe
+          case r of
+            Left _ -> pure Nothing
+            Right _ -> lift do
+              ips <- getInteractionPoints
+              hits <- fmap concat . forM ips $ \ii -> do
+                ip <- lookupInteractionPoint ii
+                pure [ii | Just (from, _) <- [offsetsIn' file (ipRange ip)], from == tokFrom u]
+              case hits of
+                ii : _ -> lookup name . reverse <$> goalContext ii
+                [] -> pure Nothing
+        let ty = either (\(_ :: SomeException) -> Nothing) id found
+        liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert key ty)))
+        pure ty
+      _ -> pure Nothing
+  _ -> pure Nothing
+  where
+    offsetsIn' file r = do
+      sp <- P.rStart r
+      f <- case P.rangeFile r of
+        Strict.Just rf -> Just (filePath (P.rangeFilePath rf))
+        Strict.Nothing -> Nothing
+      if f == file then Just (fromIntegral (P.posPos sp), ()) else Nothing
+
+hoverAt :: Snapshot -> Maybe T.Text -> Int -> Maybe Hover
+hoverAt s probed off = case goalAt s off of
   Just g ->
     Just
       ( Hover
@@ -421,7 +475,7 @@ hoverAt s off = case goalAt s off of
           Just n -> ["```agda\n" <> niQualified n <> " : " <> niType n <> "\n```", "*" <> niKind n <> "*"]
           Nothing -> case tokAspect t of
             Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- boundType s t ->
+              | Just ty <- maybe probed Just (boundType s t) ->
                   ["```agda\n" <> sliceOffsets (snapText s) (tokFrom t) (tokTo t) <> " : " <> ty <> "\n```", "*bound variable*"]
             Just (Asp.Name (Just k) _) -> ["*" <> nameKindLabel k <> "*"]
             _ -> []

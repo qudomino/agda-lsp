@@ -268,6 +268,16 @@ tests root =
         text <- documentContents doc
         h <- getHover doc (positionOf "k → {! !}" text)
         liftIO $ assertBool (show (hoverText h)) ("k : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "hover shows the type of a lambda-bound variable without a goal" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "k → suc k" text)
+        liftIO $ assertBool (show (hoverText h)) ("k : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "hover shows the type of a module parameter" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "a₀ : A)" text)
+        liftIO $ assertBool (show (hoverText h)) ("a₀ : A" `T.isInfixOf` hoverText h)
     , testCase "the outline nests where blocks, submodules and record members" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         syms <- getDocumentSymbols doc

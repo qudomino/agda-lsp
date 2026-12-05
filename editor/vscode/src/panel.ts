@@ -179,6 +179,7 @@ function page(): string {
   .hole { color: var(--vscode-editorWarning-foreground); }
   .warning { color: var(--vscode-editorWarning-foreground); }
   .error { color: var(--vscode-errorForeground); }
+  .heading { display: block; font-family: var(--vscode-font-family); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 8px 0 2px; border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
   .name { cursor: pointer; }
   .name:hover { text-decoration: underline; }
   .actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
@@ -220,7 +221,11 @@ function page(): string {
   }
 
   function segments(segs) {
+    let afterHeading = false;
     return (segs || []).map((seg) => {
+      if (seg.role === "heading") { afterHeading = true; return '<span class="heading">' + esc(seg.text) + "</span>"; }
+      if (afterHeading) { afterHeading = false; seg = { ...seg, text: seg.text.replace(/^\n/, "") }; }
+      if (seg.role === "label") return '<span class="dim">' + esc(seg.text) + "</span>";
       const style = seg.type ? styleOf(seg) : "";
       if (seg.definition) {
         const id = names.push(seg.definition) - 1;

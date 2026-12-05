@@ -15,6 +15,7 @@ module AgdaLsp.Snapshot
   , tokenAt
   , goalAt
   , boundType
+  , goalContext
   ) where
 
 import Agda.Interaction.Base (CommandState (..))
@@ -41,7 +42,7 @@ import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Agda.Syntax.Concrete.Name qualified as C
 import Data.List (sortOn)
 import Language.LSP.Protocol.Types (Position (..))
-import Agda.Syntax.Internal (Clause (..), telToList, unDom)
+import Agda.Syntax.Internal (Clause (..), Dom, Type, telToList, unDom)
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
@@ -124,6 +125,7 @@ data Snapshot = Snapshot
   , snapModuleFiles :: M.Map T.Text FilePath
   , snapImports :: Set.Set FilePath
   , snapClauses :: [(Int, Int, [(T.Text, T.Text)])]
+  , snapModuleParams :: [(T.Text, T.Text)]
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
@@ -154,7 +156,13 @@ boundType s t =
       startsDeclaration l = case T.uncons (lineText (snapText s) l) of
         Just (c, _) -> c /= ' ' && c /= '\t' && c /= '-'
         Nothing -> False
-   in case fromClauses <> fromGoals of
+      header = T.stripStart (lineText (snapText s) (lineOf at))
+      fromModules =
+        [ ty
+        | any (`T.isPrefixOf` header) ["module ", "record ", "private module "]
+        , Just ty <- [lookup name (snapModuleParams s)]
+        ]
+   in case fromClauses <> fromGoals <> fromModules of
         ty : _ -> Just ty
         [] -> Nothing
 
@@ -174,14 +182,16 @@ takeSnapshot file version text result goalTypes = do
         tokens = highlighting modules (iHighlighting iface)
         own = HMap.toList (iSignature iface ^. sigDefinitions)
         wanted = Set.fromList [d | t <- IM.elems tokens, Just d <- [tokDef t]]
-    (names, symbols, clauses) <- localScope do
+    (names, symbols, (clauses, moduleParams)) <- localScope do
       setScope inside
       recomputeInverseScope
       found <- nameInfos modules own wanted
       renamed <- renamedNames inside [(d, sliceOffsets ti (tokFrom t) (tokTo t)) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found)]
       syms <- documentSymbols file ti (iModuleName iface) own
       cls <- clauseVariables file ti tokens own
-      pure (found <> renamed, syms, cls)
+      params <- fmap concat . forM (M.elems (iSignature iface ^. sigSections)) $ \sec ->
+        telescopeVariables (telToList (_secTelescope sec)) `catchError` \_ -> pure []
+      pure (found <> renamed, syms, (cls, params))
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
       ctx <- goalContext ii
@@ -208,6 +218,7 @@ takeSnapshot file version text result goalTypes = do
         , snapModuleFiles = modules
         , snapImports = imports
         , snapClauses = clauses
+        , snapModuleParams = moduleParams
         }
 
 clauseVariables :: FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)])]
@@ -231,13 +242,15 @@ clauseVariables file ti tokens defs =
           firstLen = maybe 0 T.length (listToMaybe rest)
           body = takeWhile (\l -> T.null (T.strip l) || T.length (T.takeWhile (== ' ') l) > indentation from) (drop 1 rest)
        in from + firstLen + sum (map ((+ 1) . T.length) body)
-    telescopeVariables = \case
-      [] -> pure []
-      dom : rest -> do
-        let (x, t) = unDom dom
-        ty <- T.pack . render <$> prettyTCM t
-        later <- addContext dom (telescopeVariables rest)
-        pure ((T.pack x, ty) : later)
+
+telescopeVariables :: [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
+telescopeVariables = \case
+  [] -> pure []
+  dom : rest -> do
+    let (x, t) = unDom dom
+    ty <- T.pack . render <$> prettyTCM t
+    later <- addContext dom (telescopeVariables rest)
+    pure ((T.pack x, ty) : later)
 
 goalContext :: InteractionId -> TCM [(T.Text, T.Text)]
 goalContext ii =
@@ -311,6 +324,7 @@ failedSnapshot file version text err shown previous = do
       , snapModuleFiles = modules
       , snapImports = maybe Set.empty snapImports previous
       , snapClauses = []
+      , snapModuleParams = maybe [] snapModuleParams previous
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)

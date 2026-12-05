@@ -27,3 +27,10 @@ lam = λ k → {! !}
 
 gen : a ≡ a → ℕ
 gen _ = zero
+
+lam2 : ℕ → ℕ
+lam2 = λ k → suc k
+
+module Params (A : Set) (a₀ : A) where
+  const : ℕ → A
+  const _ = a₀

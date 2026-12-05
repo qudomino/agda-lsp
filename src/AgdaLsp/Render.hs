@@ -14,7 +14,6 @@ import Agda.TypeChecking.Pretty qualified as TCP
 import Agda.TypeChecking.Pretty.Warning (prettyTCWarnings')
 import Agda.Utils.DocTree (renderToTree, renderTree')
 import Agda.Utils.Null (empty, null)
-import Agda.Utils.String (delimiter)
 import Agda.Utils.Time (CPUTime)
 import Agda.VersionCommit (versionWithCommitInfo)
 import AgdaLsp.Aspect
@@ -81,22 +80,22 @@ displayDoc = \case
     Goal_GoalType norm aux ctx bndry constraints -> do
       ctxDoc <- prettyResponseContext ii True ctx
       goalDoc <- prettyTypeOfMeta norm ii
-      let boundaryDoc hd b = [text (delimiter hd) | not (null b)] <> [vcat (map pretty b) | not (null b)]
+      let boundaryDoc hd b = [heading hd | not (null b)] <> [vcat (map pretty b) | not (null b)]
       auxDoc <- case aux of
         GoalOnly -> pure empty
         GoalAndHave expr b -> do
           d <- prettyATop expr
-          pure (("Have:" <+> d) $$ vcat (boundaryDoc "Boundary (actual)" b))
-        GoalAndElaboration expr -> ("Elaborates to:" <+>) <$> prettyATop expr
+          pure ((label "Have:" <+> d) $$ vcat (boundaryDoc "Boundary (actual)" b))
+        GoalAndElaboration expr -> (label "Elaborates to:" <+>) <$> prettyATop expr
       constraintsDoc <-
         if null constraints
           then pure []
-          else (\d -> [text (delimiter "Constraints"), d]) <$> TCP.vcat (map TCP.prettyTCM constraints)
+          else (\d -> [heading "Constraints", d]) <$> TCP.vcat (map TCP.prettyTCM constraints)
       pure
         ( "Goal type etc."
         , vcat $
-            ["Goal:" <+> goalDoc, vcat (boundaryDoc "Boundary (wanted)" bndry), auxDoc]
-              <> [text (delimiter "Context") | not (null ctxDoc)]
+            [label "Goal:" <+> goalDoc, vcat (boundaryDoc "Boundary (wanted)" bndry), auxDoc]
+              <> [heading "Context" | not (null ctxDoc)]
               <> [ctxDoc]
               <> constraintsDoc
         )
@@ -107,6 +106,12 @@ displayDoc = \case
       [] -> []
       [x, y] -> [text x <+> "or" <+> text y]
       x : xs -> text x : orList xs
+
+heading :: String -> Doc
+heading = annotate (empty {Asp.aspect = Just Asp.Markup, Asp.note = "heading"}) . text
+
+label :: String -> Doc
+label = annotate (empty {Asp.aspect = Just Asp.Markup, Asp.note = "label"}) . text
 
 timed :: CPUTime -> Doc
 timed time = "Time:" <+> pretty time
@@ -120,7 +125,7 @@ warningsAndErrors g ws es = (T.pack title, body)
     title = List.intercalate "," (concat [[" Goals" | isG], [" Errors" | isE], [" Warnings" | isW], [" Done" | not (isG || isW || isE)]])
     body =
       vcat $
-        concat [[g], [text (delimiter "Error") | isE && (isG || isW)], es, [text (delimiter "Warnings") | isW && (isG || isE)], ws]
+        concat [[g], [heading "Errors" | isE && (isG || isW)], es, [heading "Warnings" | isW && (isG || isE)], ws]
 
 siteKinds :: [Doc] -> TCM (M.Map (T.Text, Int) Asp.NameKind)
 siteKinds docs = do
@@ -187,6 +192,8 @@ segmentsJSON modules kinds doc = map segment (merge (renderTree' (\t -> [(t, Not
       x : rest -> x : merge rest
       [] -> []
     segment (t, Nothing) = J.object ["text" .= t]
+    segment (t, Just a0)
+      | Asp.aspect a0 == Just Asp.Markup = J.object ["text" .= t, "role" .= T.pack (Asp.note a0)]
     segment (t, Just a0) =
       let a = case (Asp.aspect a0, defSiteKey a0 >>= (`M.lookup` kinds)) of
             (Just (Asp.Name _ op), Just k) -> a0 {Asp.aspect = Just (Asp.Name (Just k) op)}

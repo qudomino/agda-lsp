@@ -27,7 +27,8 @@ import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Highlighting.Range qualified as HR
-import Agda.Interaction.Imports (CheckResult, crInterface)
+import Agda.Interaction.Imports (CheckResult, Source (..), crInterface, crSource)
+import Agda.Syntax.Concrete.Generic (foldDecl)
 import Agda.Syntax.Abstract.Name qualified as A
 import Agda.Syntax.Common (InteractionId (..), unArg)
 import Agda.Syntax.Common.Aspect qualified as Asp
@@ -45,7 +46,6 @@ import Agda.Interaction.Base (Rewrite (..))
 import Agda.Interaction.BasicOps qualified as B
 import Agda.Interaction.Response (ResponseContextEntry (..))
 import Agda.Syntax.Abstract.Pretty (prettyATop)
-import Agda.Syntax.Concrete.Name qualified as C
 import Data.List (sortOn)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Monad.IO.Class (liftIO)
@@ -64,7 +64,7 @@ import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Agda.Interaction.Options.Warnings (warningNameToString)
@@ -142,6 +142,7 @@ data Snapshot = Snapshot
   , snapLastGood :: Bool
   , snapRendered :: M.Map T.Text [J.Value]
   , snapExported :: Maybe (Set.Set (T.Text, Int))
+  , snapDeclarations :: [(Int, Int)]
   }
 
 tokenAt :: Snapshot -> Int -> Maybe Token
@@ -161,6 +162,7 @@ remapSnapshot move version text s =
     , snapSymbols = mapMaybe symbol (snapSymbols s)
     , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
     , snapBound = M.fromList [(a, ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
+    , snapDeclarations = mapMaybe range (snapDeclarations s)
     }
   where
     range = moveRange move
@@ -260,6 +262,7 @@ takeSnapshot file version text result goalTypes = do
         , snapLastGood = False
         , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
+        , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (srcModule (crSource result))
         }
 
 -- | The binding sites of the names other modules can use: those the
@@ -414,6 +417,7 @@ failedSnapshot file version text err shown previous = do
       , snapLastGood = False
       , snapRendered = maybe M.empty snapRendered previous
       , snapExported = snapExported =<< previous
+      , snapDeclarations = maybe [] snapDeclarations previous
       }
 
 moduleFiles :: TCM (M.Map T.Text FilePath)

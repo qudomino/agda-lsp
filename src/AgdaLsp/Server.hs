@@ -11,8 +11,6 @@ import Control.Applicative ((<|>))
 import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
-import Agda.Utils.FileName (filePath)
-import Agda.Utils.Maybe.Strict qualified as Strict
 import Agda.Interaction.JSON (encodeTCM)
 import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
@@ -58,7 +56,7 @@ import Language.LSP.Protocol.Types hiding (Edit)
 import Language.LSP.Server
 import Language.LSP.VFS (virtualFileText, virtualFileVersion)
 import System.Directory (canonicalizePath, doesFileExist)
-import System.FilePath (takeDirectory, takeExtension, takeFileName)
+import System.FilePath (takeExtension, takeFileName)
 import System.Timeout (timeout)
 
 data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
@@ -808,31 +806,20 @@ siteLocation srv qualified own site = case dsFile site of
                 off
           _ -> dsPos site
 
+-- | Folds of the declarations Agda parsed, at every level, and of comments
+--   spanning lines.
 foldingRanges :: Snapshot -> [FoldingRange]
 foldingRanges s =
-  [ FoldingRange (fromIntegral (lineOf (symFrom sym))) Nothing (fromIntegral end) Nothing Nothing Nothing
-  | sym <- concatMap flat (snapSymbols s)
-  , let end = declarationEnd (lineOf (symFrom sym))
-  , end > lineOf (symFrom sym)
+  [ FoldingRange (fromIntegral l1) Nothing (fromIntegral l2) Nothing kind Nothing
+  | ((l1, l2), kind) <- M.toList (M.fromList (declarations <> comments))
+  , l2 > l1
   ]
-    <> [ FoldingRange (fromIntegral l1) Nothing (fromIntegral l2) Nothing (Just FoldingRangeKind_Comment) Nothing
-       | t <- IM.elems (snapTokens s)
-       , tokAspect t == Just Asp.Comment
-       , let l1 = lineOf (tokFrom t)
-             l2 = lineOf (max (tokFrom t) (tokTo t - 1))
-       , l2 > l1
-       ]
   where
     ti = snapText s
-    flat sym = sym : concatMap flat (symChildren sym)
     lineOf off = case offsetToPosition ti off of Position l _ -> fromIntegral l :: Int
-    indentOf l = T.length (T.takeWhile (== ' ') (lineText ti l))
-    blank l = T.null (T.strip (lineText ti l))
-    declarationEnd l =
-      let deeper = takeWhile (\k -> blank k || indentOf k > indentOf l || continues k) [l + 1 .. lineCount ti - 1]
-          continues k = indentOf k == indentOf l && T.isPrefixOf (T.takeWhile (/= ' ') (T.stripStart (lineText ti l))) (T.stripStart (lineText ti k))
-       in last (l : dropWhileEnd' blank deeper)
-    dropWhileEnd' p = reverse . dropWhile p . reverse
+    lines' (from, to) = (lineOf from, lineOf (max from (to - 1)))
+    declarations = [(lines' d, Nothing) | d <- snapDeclarations s]
+    comments = [(lines' (tokFrom t, tokTo t), Just FoldingRangeKind_Comment) | t <- IM.elems (snapTokens s), tokAspect t == Just Asp.Comment]
 
 renameTarget :: Snapshot -> Int -> Maybe (Snapshot, Token)
 renameTarget s off = do

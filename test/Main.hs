@@ -573,6 +573,11 @@ tests root =
           assertBool (show (folds ^. L.result)) ("FoldingRange" `isInfixOf` show (folds ^. L.result))
           assertBool (show (lights ^. L.result)) (length (show (lights ^. L.result)) > 200)
           assertBool (show (syms ^. L.result)) ("\"suc\"" `isInfixOf` show (syms ^. L.result))
+    , testCase "folds follow the declarations Agda parsed" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        folds <- request SMethod_TextDocumentFoldingRange (FoldingRangeParams Nothing Nothing doc)
+        let spans = either (const []) (\case InL fs -> [(f ^. L.startLine, f ^. L.endLine) | f <- fs]; _ -> []) (folds ^. L.result)
+        liftIO $ assertEqual "folds" [(2, 4), (12, 16), (14, 16)] spans
     , testCase "rename changes a bound variable and refuses a top-level name" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

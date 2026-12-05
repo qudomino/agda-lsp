@@ -119,7 +119,6 @@ type Outgoing =
   | { kind: "ready" }
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
-  | { kind: "command"; name: string }
   | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number };
 
@@ -170,16 +169,6 @@ function reduce(state: State, action: Action): State {
   }
 }
 
-const goalActions: [string, string][] = [
-  ["give", "Give"],
-  ["refine", "Refine"],
-  ["makeCase", "Case split"],
-  ["auto", "Auto"],
-  ["elaborateGive", "Elaborate"],
-  ["compute", "Normalise"],
-  ["infer", "Infer"],
-  ["helperFunction", "Helper"],
-];
 
 function styleOf(styles: Record<string, Style>, segment: Segment): Record<string, string> {
   if (!segment.type) return {};
@@ -287,13 +276,6 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
       ) : (
         <p class="empty">Nothing to show.</p>
       )}
-      <div class="actions">
-        {goalActions.map(([name, label]) => (
-          <button key={name} onClick={() => vscode.postMessage({ kind: "command", name })}>
-            {label}
-          </button>
-        ))}
-      </div>
     </>
   );
 }

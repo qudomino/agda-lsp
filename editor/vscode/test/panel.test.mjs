@@ -11,6 +11,7 @@ const post = (data) => window.dispatchEvent(new window.MessageEvent("message", {
 await new Promise((r) => setTimeout(r, 200));
 const seg = (text, extra = {}) => ({ text, ...extra });
 post({ kind: "styles", styles: { type: { colour: "#91d68b" } } });
+assert.equal(document.body.querySelectorAll(".actions").length, 0, "the goal view has no command buttons");
 post({ kind: "goals", rewrite: "Simplified", uri: "file:///x/Demo.agda", file: "Demo.agda", goal: { goal: 0, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } }), seg("\n"), seg("Context", { role: "heading" }), seg("", { table: [[[seg("m̄")], [seg(": "), seg("ℕ", { type: "type", definition: { file: "/x/Nat.agda", offset: 24, module: "Nat" } })]], [[seg("long-name")], [seg(": Set")]]] })] } }] }, goals: { goals: [{ id: 0, range: { start: { line: 3, character: 2 }, end: { line: 3, character: 7 } }, type: "ℕ" }], current: 0, loaded: true, checking: false, diagnostics: [] } });
 await new Promise((r) => setTimeout(r, 200));
 const body = document.body;

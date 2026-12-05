@@ -23,7 +23,6 @@ type Message =
   | { kind: "ready" }
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
-  | { kind: "command"; name: string }
   | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number };
 
@@ -95,9 +94,6 @@ export class GoalView implements vscode.WebviewViewProvider {
           break;
         case "rewrite":
           void this.setRewrite(m.value).then(() => this.refresh());
-          break;
-        case "command":
-          void vscode.commands.executeCommand(`agda-lsp.${m.name}`);
           break;
         case "open":
           void this.open(m.file, m.module, m.offset);

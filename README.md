@@ -165,7 +165,7 @@ precedence over the chords. Bindings in the user's `keybindings.json` take
 precedence over every extension's, so add the chords there:
 
 ```json
-{ "key": "ctrl+c ctrl+space", "command": "agda-lsp.give", "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-md)$/" }
+{ "key": "ctrl+c ctrl+space", "command": "agda-lsp.give", "when": "editorTextFocus && editorLangId =~ /^(agda|lagda-[a-z]+)$/" }
 ```
 
 On macOS, `Ctrl+Space` selects the previous input source unless that

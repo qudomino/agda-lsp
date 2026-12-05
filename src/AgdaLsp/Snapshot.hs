@@ -387,19 +387,24 @@ renamedNames record scope unresolved = do
       _ -> pure Nothing
   pure (M.fromList (catMaybes found))
 
+-- | The names each module path in scope exports, for completion after
+--   @Path.@: the modules in scope and, through them, their exported
+--   submodules (as in @A.B.@).
 qualifiedEntries :: ScopeInfo -> M.Map T.Text [Entry]
-qualifiedEntries scope =
-  M.fromList
-    [ (T.pack (prettyShow c), entries sc)
-    | (c, ms) <- M.toList (nsModules (everythingInScope scope))
-    , m <- take 1 (foldr (:) [] ms)
-    , Just sc <- [M.lookup (amodName m) (scope ^. scopeModules)]
-    ]
+qualifiedEntries scope = M.fromListWith (\_ old -> old) (go Set.empty [(T.pack (prettyShow c), m) | (c, ms) <- M.toList (nsModules (everythingInScope scope)), m <- take 1 (F.toList ms)])
   where
+    modules = scope ^. scopeModules
+    go _ [] = []
+    go seen ((path, m) : rest)
+      | Set.member (amodName m) seen = go seen rest
+      | Just sc <- M.lookup (amodName m) modules =
+          let subs = [(path <> "." <> T.pack (prettyShow c), sub) | (c, ms) <- M.toList (exportedNamesInScope sc :: ModulesInScope), sub <- take 1 (F.toList ms)]
+           in (path, entries sc) : go (Set.insert (amodName m) seen) (rest <> subs)
+      | otherwise = go seen rest
     entries sc =
       [ Entry (T.pack (prettyShow cn)) (nameKindText (anameKind a)) (T.pack (prettyShow (anameName a)))
       | (cn, as) <- M.toList (exportedNamesInScope sc :: NamesInScope)
-      , a <- take 1 (foldr (:) [] as)
+      , a <- take 1 (F.toList as)
       ]
 
 failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> HighlightingInfo -> Maybe Snapshot -> TCM Snapshot

@@ -884,9 +884,9 @@ completions ks s current pos =
     _ -> keywordItems ks <> map completionItem (snapScope s) <> locals
   where
     ti = fromMaybe (snapText s) current
-    Position l c = pos
-    before = T.take (fromIntegral c) (lineText ti (fromIntegral l))
-    word = T.takeWhileEnd (\ch -> ch /= ' ' && ch `notElem` ("(){}[];@\"" :: String)) before
+    Position l _ = pos
+    before = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
+    word = T.dropWhile (== '.') (T.takeWhileEnd (\ch -> ch /= ' ' && ch `notElem` ("(){}[];@\"" :: String)) before)
     qualifier = if "." `T.isInfixOf` word then Just (T.dropWhileEnd (/= '.') word & T.dropEnd 1) else Nothing
     off = positionToOffset (snapText s) pos
     defined =

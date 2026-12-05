@@ -278,6 +278,35 @@ tests root =
             parsedOnly = [w | (w, Nothing) <- lexed]
         assertEqual "keywords that no candidate spells (to is lexed only where the parser expects it)" ["KwTo" | "to" `elem` parsedOnly] (map show missing)
         assertEqual "candidates that are not keywords" [] [w | w <- keywordCandidates, w `notElem` map fst lexed]
+    , testCase "completion after a projection or a module path, with Unicode names" $ session root do
+        let header =
+              [ "module Complete where"
+              , ""
+              , "open import Agda.Builtin.Nat"
+              , ""
+              , "record Alg : Set where"
+              , "  field"
+              , "    ∧assoc : Nat"
+              , "    ∧comm : Nat"
+              , ""
+              , "module Outer where"
+              , "  module Inner where"
+              , "    𝟘val : Nat"
+              , "    𝟘val = zero"
+              , ""
+              ]
+        liftIO (TIO.writeFile (root </> "Complete.agda") (T.unlines (header <> ["x : Alg → Nat", "x φ = φ .Alg.∧assoc"])))
+        (doc, _) <- openChecked "Complete.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument (T.unlines (header <> ["x : Alg → Nat", "x φ = φ .Alg.∧a", "", "y : Nat", "y = Outer.Inner.𝟘"]))))]
+        _ <- recheck
+        let labels p = do
+              items <- getCompletions doc p
+              pure (map (^. L.label) items)
+        projection <- labels (Position 15 15)
+        nested <- labels (Position 18 18)
+        liftIO do
+          assertBool (show projection) ("∧assoc" `elem` projection && "∧comm" `elem` projection)
+          assertBool (show nested) ("𝟘val" `elem` nested)
     , testCase "completion offers keywords and names in scope" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         items <- getCompletions doc (Position 5 12)

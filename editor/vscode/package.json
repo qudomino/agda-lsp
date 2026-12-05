@@ -593,6 +593,10 @@
       {
         "id": "coinductive",
         "description": "A coinductive constructor"
+      },
+      {
+        "id": "generalizable",
+        "description": "A generalizable variable"
       }
     ],
     "semanticTokenScopes": [
@@ -610,6 +614,9 @@
           ],
           "enumMember.coinductive": [
             "constant.other.coinductive.agda"
+          ],
+          "variable.generalizable": [
+            "variable.other.generalizable.agda"
           ]
         }
       }

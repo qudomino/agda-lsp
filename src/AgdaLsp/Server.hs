@@ -13,7 +13,7 @@ import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad (InteractionPoint (..), lookupInteractionPoint)
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
-import AgdaLsp.Render (displayDoc, segmentsJSON, siteKinds)
+import AgdaLsp.Render (displayDoc, nameAt, segmentsJSON, siteKinds)
 import AgdaLsp.Commands
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -140,8 +140,11 @@ handlers srv =
           respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
+        vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
         anySnapshot srv (p ^. L.textDocument . L.uri) \found ->
-          respond . Right . InL $ keywordItems <> maybe [] (map completionItem . snapScope) found
+          respond . Right . InL $ case found of
+            Nothing -> keywordItems
+            Just s -> completions s (indexText . virtualFileText <$> vf) (p ^. L.position)
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
@@ -186,6 +189,18 @@ handlers srv =
         case J.parseEither goalParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
           Right (uri, pos, rw) -> inBackground (goalDetails srv uri pos rw >>= respond . Right)
+    , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/name")) \req respond ->
+        case J.parseEither (J.withObject "agda/name" \o -> (,,) <$> o J..: "uri" <*> o J..: "module" <*> o J..: "offset") (req ^. L.params) of
+          Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+          Right (uri, m, off) -> inBackground do
+            snaps <- liftIO (readTVarIO (srvSnapshots srv))
+            let known = [n | s <- M.elems snaps, (DefSite dm _ dp, n) <- M.toList (snapNames s), dm == m, dp == off]
+            case (known, uriToFilePath uri) of
+              (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= niType n, "kind" .= niKind n]))
+              ([], Just file) -> do
+                found <- liftIO (try (inDocument (srvSession srv) file (lift (nameAt m off))))
+                respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) found))
+              _ -> respond (Right J.Null)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
         abort srv
         respond (Right J.Null)
@@ -385,12 +400,17 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
+context :: Goal -> T.Text
+context g
+  | null (goalContext' g) = ""
+  | otherwise = "\n\n```agda\n" <> T.intercalate "\n" [x <> " : " <> t | (x, t) <- goalContext' g] <> "\n```"
+
 hoverAt :: Snapshot -> Int -> Maybe Hover
 hoverAt s off = case goalAt s off of
   Just g ->
     Just
       ( Hover
-          (InL (MarkupContent MarkupKind_Markdown ("**Goal** ?" <> T.pack (show (goalId g)) <> "\n```agda\n" <> goalType g <> "\n```")))
+          (InL (MarkupContent MarkupKind_Markdown ("**Goal** ?" <> T.pack (show (goalId g)) <> "\n```agda\n" <> goalType g <> "\n```" <> context g)))
           (Just (rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)))
       )
   Nothing -> do
@@ -400,6 +420,9 @@ hoverAt s off = case goalAt s off of
         nameText = case tokDef t >>= (`M.lookup` snapNames s) of
           Just n -> ["```agda\n" <> niQualified n <> " : " <> niType n <> "\n```", "*" <> niKind n <> "*"]
           Nothing -> case tokAspect t of
+            Just (Asp.Name (Just Asp.Bound) _)
+              | Just ty <- boundType s t ->
+                  ["```agda\n" <> sliceOffsets (snapText s) (tokFrom t) (tokTo t) <> " : " <> ty <> "\n```", "*bound variable*"]
             Just (Asp.Name (Just k) _) -> ["*" <> nameKindLabel k <> "*"]
             _ -> []
         parts = nameText <> noteText
@@ -454,6 +477,7 @@ documentSymbol s sym =
       "constructor" -> SymbolKind_EnumMember
       "field" -> SymbolKind_Field
       "postulate" -> SymbolKind_Constant
+      "module" -> SymbolKind_Module
       _ -> SymbolKind_Function
 
 keywords :: [T.Text]
@@ -471,6 +495,32 @@ blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing N
 keywordItems :: [CompletionItem]
 keywordItems = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- keywords]
 
+completions :: Snapshot -> Maybe TextIndex -> Position -> [CompletionItem]
+completions s current pos =
+  case qualifier of
+    Just alias | Just entries <- M.lookup alias (snapQualified s) -> map completionItem entries
+    _ -> keywordItems <> map completionItem (snapScope s) <> locals
+  where
+    ti = fromMaybe (snapText s) current
+    Position l c = pos
+    before = T.take (fromIntegral c) (lineText ti (fromIntegral l))
+    word = T.takeWhileEnd (\ch -> ch /= ' ' && ch `notElem` ("(){}[];@\"" :: String)) before
+    qualifier = if "." `T.isInfixOf` word then Just (T.dropWhileEnd (/= '.') word & T.dropEnd 1) else Nothing
+    off = positionToOffset (snapText s) pos
+    defined =
+      [ sliceOffsets (snapText s) (tokFrom t) (tokTo t)
+      | t <- IM.elems (snapTokens s)
+      , tokHere t
+      , Just (Asp.Name (Just k) _) <- [tokAspect t]
+      , k /= Asp.Bound
+      ]
+    variables =
+      [ (x, ty) | (from, to, vars) <- snapClauses s, from <= off, off <= to, (x, ty) <- vars ]
+        <> [ (x, ty) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g ]
+    locals =
+      [ (blankItem x) & L.kind ?~ CompletionItemKind_Variable & L.detail ?~ ty | (x, ty) <- M.toList (M.fromList variables) ]
+        <> [ (blankItem x) & L.kind ?~ CompletionItemKind_Function | x <- S.toList (S.fromList defined) ]
+
 completionItem :: Entry -> CompletionItem
 completionItem e = blankItem (entryName e) & L.kind ?~ kind & L.detail ?~ (entryKind e <> " " <> entryQualified e)
   where
@@ -487,7 +537,7 @@ legend :: SemanticTokensLegend
 legend =
   SemanticTokensLegend
     (defaultSemanticTokensLegend ^. L.tokenTypes)
-    (defaultSemanticTokensLegend ^. L.tokenModifiers <> ["postulate", "primitive", "coinductive"])
+    (defaultSemanticTokensLegend ^. L.tokenModifiers <> ["postulate", "primitive", "coinductive", "generalizable"])
 
 semanticTokens :: TextIndex -> IM.IntMap Token -> SemanticTokens
 semanticTokens ti toks = either (const (SemanticTokens Nothing [])) id (makeSemanticTokens legend absolute)

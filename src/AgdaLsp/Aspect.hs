@@ -16,7 +16,7 @@ tokenType = \case
   Just Asp.Hole -> Just SemanticTokenTypes_Macro
   Just (Asp.Name (Just k) _) -> Just case k of
     Asp.Bound -> SemanticTokenTypes_Variable
-    Asp.Generalizable -> SemanticTokenTypes_TypeParameter
+    Asp.Generalizable -> SemanticTokenTypes_Variable
     Asp.Constructor _ -> SemanticTokenTypes_EnumMember
     Asp.Datatype -> SemanticTokenTypes_Type
     Asp.Field -> SemanticTokenTypes_Property
@@ -35,6 +35,7 @@ agdaModifiers = \case
   Just (Asp.Name (Just Asp.Primitive) _) -> ["primitive"]
   Just Asp.PrimitiveType -> ["primitive"]
   Just (Asp.Name (Just (Asp.Constructor Asp.CoInductive)) _) -> ["coinductive"]
+  Just (Asp.Name (Just Asp.Generalizable) _) -> ["generalizable"]
   _ -> []
 
 isBuiltin :: Maybe Asp.Aspect -> Bool

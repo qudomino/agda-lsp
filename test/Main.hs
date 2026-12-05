@@ -39,7 +39,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -258,6 +258,54 @@ tests root =
         _ <- waitForDiagnostics
         after <- liftIO (BS.readFile ifile)
         liftIO $ assertBool "interface unchanged" (before == after)
+    , testCase "hover shows the type of a bound variable" $ session root do
+        (doc, _) <- openChecked "Nat.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "m + n)" text)
+        liftIO $ assertBool (show (hoverText h)) ("m : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "hover shows the type of a variable bound by a lambda, from the goal's context" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        text <- documentContents doc
+        h <- getHover doc (positionOf "k → {! !}" text)
+        liftIO $ assertBool (show (hoverText h)) ("k : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "the outline nests where blocks, submodules and record members" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        syms <- getDocumentSymbols doc
+        case syms of
+          Right ss -> liftIO do
+            let childrenOf n = concat [maybe [] (map (^. L.name)) (s ^. L.children) | s <- ss, s ^. L.name == n]
+            assertEqual "where" ["go"] (childrenOf "f")
+            assertEqual "module" ["g"] (childrenOf "Inner")
+            assertEqual "record" ["x", "y"] (childrenOf "R")
+          Left other -> liftIO (assertFailure (show other))
+    , testCase "generalizable variables carry their own modifier" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        toks <- getSemanticTokens doc
+        case toks of
+          InL (SemanticTokens _ ds) -> do
+            let modifiers = [m | (i, m) <- zip [0 :: Int ..] ds, i `mod` 5 == 4]
+            liftIO $ assertBool (show modifiers) (any (\m -> m `div` 8192 `mod` 2 == 1) modifiers)
+          InR _ -> liftIO (assertFailure "no tokens")
+    , testCase "agda/name gives the type of a name by its definition site" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        natText <- liftIO (TIO.readFile (root </> "Nat.agda"))
+        let offset = 1 + T.length (fst (T.breakOn "ℕ : Set" natText))
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/name")) (J.object ["uri" .= (doc ^. L.uri), "module" .= ("Nat" :: T.Text), "offset" .= offset])
+        liftIO $ assertBool (show (r ^. L.result)) ("Set" `isInfixOf` either show rendered (r ^. L.result))
+    , testCase "completion offers the names of a module after its name and a dot" $ session root do
+        liftIO (TIO.writeFile (root </> "Qualified.agda") "module Qualified where\n\nimport Nat as N\n\nx : N.ℕ\nx = N.zero\n")
+        doc <- openDoc "Qualified.agda" agda
+        _ <- waitForDiagnostics
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 5 6) (Position 5 10)) Nothing ""))]
+        items <- getCompletions doc (Position 5 6)
+        let labels = map (^. L.label) items
+        liftIO $ assertBool (show labels) ("suc" `elem` labels && "_+_" `elem` labels && "data" `notElem` labels)
+    , testCase "completion offers the variables of the clause and the local definitions" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        text <- documentContents doc
+        items <- getCompletions doc (positionOf "go n" text)
+        let labels = map (^. L.label) items
+        liftIO $ assertBool (show labels) ("n" `elem` labels && "go" `elem` labels)
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

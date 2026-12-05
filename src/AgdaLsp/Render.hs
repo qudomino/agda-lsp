@@ -1,4 +1,4 @@
-module AgdaLsp.Render (displayDoc, segmentsJSON, siteKinds) where
+module AgdaLsp.Render (displayDoc, segmentsJSON, siteKinds, nameAt) where
 
 import Prelude hiding (null)
 
@@ -140,6 +140,30 @@ siteKinds docs = do
       m <- rangeModule r
       Just (T.pack (prettyShow m), fromIntegral (posPos st))
 
+nameAt :: T.Text -> Int -> TCM (Maybe J.Value)
+nameAt m off = do
+  current <- useTC (stSignature . sigDefinitions)
+  imported <- useTC (stImports . sigDefinitions)
+  case [(q, d) | (q, d) <- HMap.toList current <> HMap.toList imported, siteOf q == Just (m, off)] of
+    (q, d) : _ -> do
+      ty <- render <$> inTopContext (TCP.prettyTCM (defType d))
+      pure (Just (J.object ["name" .= prettyShow q, "type" .= ty, "kind" .= kindName (nameKindOf (theDef d))]))
+    [] -> pure Nothing
+  where
+    siteOf q = do
+      let r = nameBindingSite (qnameName q)
+      st <- rStart r
+      md <- rangeModule r
+      Just (T.pack (prettyShow md), fromIntegral (posPos st))
+    kindName = \case
+      Asp.Datatype -> "data" :: T.Text
+      Asp.Record -> "record"
+      Asp.Constructor _ -> "constructor"
+      Asp.Postulate -> "postulate"
+      Asp.Primitive -> "primitive"
+      Asp.Field -> "field"
+      _ -> "function"
+
 defSiteKey :: Asp.Aspects -> Maybe (T.Text, Int)
 defSiteKey a = (\d -> (T.pack (prettyShow (Asp.defSiteModule d)), Asp.defSitePos d)) <$> Asp.definitionSite a
 
@@ -171,7 +195,7 @@ segmentsJSON modules kinds doc = map segment (merge (renderTree' (\t -> [(t, Not
         ["text" .= t]
           <> ["type" .= ty | Just ty <- [tokenType (Asp.aspect a)]]
           <> ["modifiers" .= ms | let ms = agdaModifiers (Asp.aspect a), not (null ms)]
-          <> [ "definition" .= J.object ["file" .= file, "offset" .= Asp.defSitePos d]
+          <> [ "definition" .= J.object ["file" .= file, "offset" .= Asp.defSitePos d, "module" .= T.pack (prettyShow (Asp.defSiteModule d))]
              | d <- maybeToList (Asp.definitionSite a)
              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
              ]

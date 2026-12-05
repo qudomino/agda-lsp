@@ -3,7 +3,10 @@
 module Main (main) where
 
 import Control.Lens ((^.), (^..), (^?))
+import Control.Applicative.Combinators (skipManyTill)
+import Control.Concurrent (threadDelay)
 import Control.Monad (forM_)
+import Data.Time (diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
@@ -35,7 +38,7 @@ main = do
   removePathForcibly root
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   setEnv "AGDA_DIR" agdaDir
   defaultMain (localOption (mkTimeout 20000000) (tests root))
 
@@ -201,6 +204,27 @@ tests root =
         actions <- getCodeActions doc (Range p p)
         let titles = [a ^. L.title | InR a <- actions]
         liftIO $ forM_ ["Give", "Refine", "Case split", "Auto"] \t -> assertBool (T.unpack t <> " in " <> show titles) (t `elem` titles)
+    , testCase "requests are answered while a command runs, and abort stops it" $ session root do
+        (doc, _) <- openChecked "Slow.agda"
+        rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))
+        liftIO (threadDelay 300000)
+        t0 <- liftIO getCurrentTime
+        _ <- getHover doc (Position 4 1)
+        t1 <- liftIO getCurrentTime
+        _ <- sendRequest (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        out <- skipManyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand rid)
+        t2 <- liftIO getCurrentTime
+        liftIO do
+          assertBool ("hover took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 1)
+          assertBool ("abort took " <> show (diffUTCTime t2 t1)) (diffUTCTime t2 t1 < 2)
+          assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
+    , testCase "after an edit, positions are answered for the new text" $ session root do
+        (doc, _) <- openChecked "Slow.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "\n\n"))]
+        defs <- getDefinitions doc (Position 12 9)
+        case defs of
+          InL (Definition (InR [Location _ range])) -> liftIO $ assertEqual "definition of fib" (Position 6 0) (range ^. L.start)
+          other -> liftIO (assertFailure (show other))
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

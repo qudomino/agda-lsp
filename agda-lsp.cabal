@@ -72,6 +72,8 @@ test-suite tests
     lsp-test ^>=0.18,
     lsp-types,
     tasty,
+    parser-combinators,
     tasty-hunit,
-    text
+    text,
+    time
   build-tool-depends: agda-lsp:agda-lsp

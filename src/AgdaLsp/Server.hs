@@ -135,7 +135,7 @@ handlers srv =
           respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
-        fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
+        anySnapshot srv (p ^. L.textDocument . L.uri) \found ->
           respond . Right . InL $ keywordItems <> maybe [] (map completionItem . snapScope) found
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
@@ -168,7 +168,7 @@ handlers srv =
         case (p ^. L.command, p ^. L.arguments) of
           ("agda.run", Just [arg]) -> case J.parseEither runParams arg of
             Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
-            Right (uri, pos, r) -> runCommand srv uri pos r >>= respond . Right . InL
+            Right (uri, pos, r) -> inBackground (runCommand srv uri pos r >>= respond . Right . InL)
           _ -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) "expected agda.run with one argument" Nothing))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
         case J.parseEither goalsParams (req ^. L.params) of
@@ -180,7 +180,7 @@ handlers srv =
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) \req respond ->
         case J.parseEither goalParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
-          Right (uri, pos, rw) -> goalDetails srv uri pos rw >>= respond . Right
+          Right (uri, pos, rw) -> inBackground (goalDetails srv uri pos rw >>= respond . Right)
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) \_ respond -> do
         abort srv
         respond (Right J.Null)
@@ -354,15 +354,30 @@ diagnostic s d =
 fromSnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 fromSnapshot srv uri k = do
   let nuri = toNormalizedUri uri
-  settled <- liftIO (S.member nuri <$> readTVarIO (srvSettled srv))
-  if settled
-    then k . M.lookup nuri =<< liftIO (readTVarIO (srvSnapshots srv))
-    else do
-      env <- getLspEnv
-      void . liftIO . forkIO $ do
-        _ <- timeout 600000000 (atomically (readTVar (srvSettled srv) >>= \s -> unless (S.member nuri s) retry))
-        snaps <- readTVarIO (srvSnapshots srv)
-        runLspT env (k (M.lookup nuri snaps))
+  wanted <- fmap virtualFileVersion <$> getVirtualFile nuri
+  let current snaps settled = case (M.lookup nuri snaps, wanted) of
+        (Just s, Just v) | snapVersion s >= v -> Just (Just s)
+        (Just s, Nothing) -> Just (Just s)
+        (Nothing, _) | S.member nuri settled -> Just Nothing
+        _ -> Nothing
+  now <- liftIO (current <$> readTVarIO (srvSnapshots srv) <*> readTVarIO (srvSettled srv))
+  case now of
+    Just found -> k found
+    Nothing -> inBackground do
+      found <- liftIO . timeout 30000000 . atomically $ do
+        r <- current <$> readTVar (srvSnapshots srv) <*> readTVar (srvSettled srv)
+        maybe retry pure r
+      k (join found)
+
+anySnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
+anySnapshot srv uri k = do
+  found <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
+  maybe (fromSnapshot srv uri k) (k . Just) found
+
+inBackground :: Lsp () -> Lsp ()
+inBackground act = do
+  env <- getLspEnv
+  void (liftIO (forkIO (runLspT env act)))
 
 hoverAt :: Snapshot -> Int -> Maybe Hover
 hoverAt s off = case goalAt s off of

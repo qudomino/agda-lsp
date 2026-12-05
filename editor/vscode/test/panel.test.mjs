@@ -49,25 +49,29 @@ await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("Checking Nat"), "the progress goes when the check ends");
 const twoGoals = (current, diagnostics = []) => ({
   kind: "goals", rewrite: "Simplified", uri: "file:///x/Two.agda", file: "Two.agda",
-  goal: current === null ? null : { goal: current, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" automatic")] } }] },
+  goal: current === null ? null : { goal: current, rewrite: "Simplified", responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" automatic")] } }] },
   goals: { goals: [{ id: 0, range: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } }, type: "A" }, { id: 1, range: { start: { line: 4, character: 0 }, end: { line: 4, character: 5 } }, type: "B" }], current, loaded: true, checking: false, diagnostics },
 });
 const warning = { severity: "SevWarning", message: "Unknown warning flag.", range: null };
 post(twoGoals(0, [warning, warning]));
 await new Promise((r) => setTimeout(r, 200));
 assert.equal([...body.querySelectorAll("h3")].filter((h) => h.textContent.startsWith("Goal ?0")).length, 1, "the goal is headed by its number");
+const goalMode = () => body.querySelector("h3 .mode")?.textContent;
+assert.equal(goalMode(), "simplified", "the goal view names its normalisation");
 assert.deepEqual([...body.querySelectorAll("li.goal")].map((li) => li.textContent), ["?1 : B · line 5"], "the list shows only the other goals");
 assert.equal((body.textContent.match(/Unknown warning flag/g) ?? []).length, 1, "a warning reported twice is shown once");
-post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Goal type and context", goal: 0, edited: false, responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" asked for")] } }] } });
+post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Goal type and context", goal: 0, edited: false, rewrite: "Normalised", responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" asked for")] } }] } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(body.textContent.includes("asked for") && !body.textContent.includes("automatic"), "the goal command's answer replaces the goal view");
 assert.equal((body.textContent.match(/Goal:/g) ?? []).length, 1, "and is not shown a second time");
+assert.equal(goalMode(), "normalised", "with the normalisation it was asked for");
 post(twoGoals(1));
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("asked for") && body.textContent.includes("automatic"), "another goal shows its own view");
-post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Compute", goal: 1, edited: false, responses: [{ kind: "DisplayInfo", rendered: { title: "Normal form", segments: [seg("zero")] } }] } });
+post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Compute", goal: 1, edited: false, computeMode: "IgnoreAbstract", responses: [{ kind: "DisplayInfo", rendered: { title: "Normal form", segments: [seg("zero")] } }] } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(body.textContent.includes("Normal form"), "other commands' output is shown");
+assert.ok([...body.querySelectorAll("h3")].some((h) => h.textContent.includes("Normal form") && h.querySelector(".mode")?.textContent === "ignoring abstract"), "with its compute mode");
 body.querySelector("h3 .close").dispatchEvent(new window.MouseEvent("click"));
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("Normal form"), "and can be closed");

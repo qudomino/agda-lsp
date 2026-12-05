@@ -4,6 +4,7 @@ module AgdaLsp.Commands
   , commands
   , lookupCommand
   , interactionFor
+  , modeOf
   , Edit (..)
   , editsOf
   , holeContents
@@ -14,7 +15,7 @@ import Agda.Interaction.Response (GiveResult (..), MakeCaseVariant (..), Respons
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Pretty (prettyShow)
 import Agda.Syntax.Position (Range)
-import AgdaLsp.Agda.Compat (constraintsCommand)
+import AgdaLsp.Agda.Compat (constraintsCommand, constraintsTakeRewrite)
 import AgdaLsp.Text
 import Data.Char (isSpace)
 import Data.List (find)
@@ -77,6 +78,20 @@ commands =
 
 lookupCommand :: T.Text -> Maybe CommandSpec
 lookupCommand n = find ((== n) . csName) commands
+
+-- | The normalisation or compute mode that 'interactionFor' gives Agda for
+--   the request, as the setting names it.
+modeOf :: Request -> [(T.Text, T.Text)]
+modeOf r
+  | c `elem` ["computeToplevel", "compute"] = [("computeMode", T.pack (show (reqComputeMode r)))]
+  | c `elem` rewriting || (c == "constraints" && constraintsTakeRewrite) = [("rewrite", T.pack (show (reqRewrite r)))]
+  | otherwise = []
+  where
+    c = reqCommand r
+    rewriting =
+      [ "metas", "solveAll", "autoAll", "inferToplevel", "moduleContentsToplevel", "searchAbout", "elaborateGive", "autoOne", "solveOne"
+      , "helperFunction", "goalType", "context", "infer", "goalTypeContext", "goalTypeContextInfer", "goalTypeContextCheck", "moduleContents"
+      ]
 
 interactionFor :: Request -> FilePath -> Maybe (Int, Range) -> T.Text -> Either T.Text Interaction
 interactionFor r file goal input = case (reqCommand r, goal) of

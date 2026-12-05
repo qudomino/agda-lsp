@@ -932,6 +932,7 @@ tests root =
         out <- run doc (positionOf "{! m + zero !}" text) "goalTypeContext" ["rewrite" .= ("Normalised" :: T.Text)]
         let shown = rendered out
         liftIO $ assertBool shown ("\"kind\":\"GoalType\"" `isInfixOf` rendered out && "\"originalName\":\"m\"" `isInfixOf` rendered out && "\"binding\":\"ℕ\"" `isInfixOf` rendered out)
+        liftIO $ assertEqual "the display names the normalisation it ran with" (Just "Normalised") (out ^? key "rewrite" . _String)
     , testCase "goal commands: infer, compute, why in scope, helper function" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc
@@ -943,6 +944,9 @@ tests root =
         liftIO do
           assertBool (show inferred) ("\"kind\":\"InferredType\"" `isInfixOf` rendered inferred && "ℕ" `isInfixOf` rendered inferred)
           assertBool (show computed) ("suc (suc zero)" `isInfixOf` rendered computed)
+          assertEqual "compute names its compute mode" (Just "DefaultCompute", Nothing) (computed ^? key "computeMode" . _String, computed ^? key "rewrite" . _String)
+          assertEqual "infer names its normalisation" (Just "Simplified") (inferred ^? key "rewrite" . _String)
+          assertEqual "why in scope has neither" (Nothing, Nothing) (why ^? key "rewrite" . _String, why ^? key "computeMode" . _String)
           assertBool (show why) ("WhyInScope" `isInfixOf` rendered why)
           assertBool (show helper) ("help" `isInfixOf` rendered helper)
     , testCase "global commands: infer, compute, module contents, search, constraints, metas, version" $ session root do

@@ -41,6 +41,7 @@ import Control.Monad.Except (catchError)
 import Control.Monad.State (lift, modify)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
+import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
@@ -1069,7 +1070,7 @@ runCommand srv uri pos r = do
                           clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
                           edits = editsOf ti goalOffsets clauseOf sent responses
                       unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)
-                      display (J.object ["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= not (null edits)])
+                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= not (null edits)] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
       g : _ -> Just g
@@ -1189,5 +1190,5 @@ goalDetails srv uri pos rw = do
             encodeDisplayed (srvSites srv) =<< takeResponses (srvSession srv)
           pure case outcome of
             Left (e :: SomeException) -> J.object ["goal" .= goalId g, "error" .= displayException e]
-            Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded]
+            Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded, "rewrite" .= show rw]
     _ -> pure J.Null

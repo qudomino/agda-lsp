@@ -3,6 +3,7 @@ module AgdaLsp.Agda.Compat
   , AbstractName (..)
   , KindOfName (..)
   , constraintsCommand
+  , constraintsTakeRewrite
   , currentHighlighting
   , refreshInverseScope
   , aspectLabel
@@ -91,6 +92,9 @@ mdOnlyAgdaBlocks = optMdOnlyAgdaBlocks
 
 parseModule :: Bool -> RangeFile -> String -> PM ((C.Module, Attributes), FileType)
 parseModule mdOnly = parseFile mdOnly moduleParser
+
+constraintsTakeRewrite :: Bool
+constraintsTakeRewrite = True
 
 constraintsCommand :: Rewrite -> Interaction
 constraintsCommand = IB.Cmd_constraints

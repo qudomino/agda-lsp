@@ -59,12 +59,35 @@ interface GoalDetails {
   goal: number;
   responses?: AgdaResponse[];
   error?: string;
+  rewrite?: string;
+}
+
+const modeLabels: Record<string, string> = {
+  AsIs: "as is",
+  Instantiated: "instantiated",
+  HeadNormal: "head normal",
+  Simplified: "simplified",
+  Normalised: "normalised",
+  DefaultCompute: "default",
+  HeadCompute: "head normal",
+  IgnoreAbstract: "ignoring abstract",
+  UseShowInstance: "with show instances",
+};
+
+function modeLabel(mode: { rewrite?: string; computeMode?: string }): string | undefined {
+  const m = mode.rewrite ?? mode.computeMode;
+  return m === undefined ? undefined : (modeLabels[m] ?? m);
+}
+
+function Mode({ of }: { of: { rewrite?: string; computeMode?: string } }) {
+  const label = modeLabel(of);
+  return label ? <span class="mode" title={of.rewrite ? "Normalisation" : "Compute mode"}>{label}</span> : null;
 }
 
 type Display =
   | { kind: "Failure"; message: string }
   | { kind: "Loaded"; loaded: boolean }
-  | { kind: "Responses"; command: string; goal?: number | null; responses: AgdaResponse[]; edited: boolean };
+  | { kind: "Responses"; command: string; goal?: number | null; responses: AgdaResponse[]; edited: boolean; rewrite?: string; computeMode?: string };
 
 const goalDisplays = ["Goal type etc.", "Context", "Current goal"];
 
@@ -252,11 +275,12 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
   if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
   const asked = goalDisplay(display);
-  const responses = asked && asked.goal === goal.goal ? asked.responses : goal.responses;
+  const shown = asked && asked.goal === goal.goal ? asked : goal;
+  const responses = shown.responses ?? [];
   return (
     <>
       <h3>
-        Goal <span class="hole">?{goal.goal}</span>
+        Goal <span class="hole">?{goal.goal}</span> <Mode of={shown} />
       </h3>
       {responses.length ? (
         responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
@@ -335,7 +359,7 @@ function Output({ display, styles, dispatch }: { display: Display; styles: Recor
       return (
         <>
           <h3>
-            {title} {close}
+            {title} <Mode of={display} /> {close}
           </h3>
           {display.responses.length ? (
             display.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)

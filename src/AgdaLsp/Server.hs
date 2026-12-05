@@ -30,7 +30,9 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
-import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, toException, try)
+import Control.DeepSeq (NFData, force)
+import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, toException, try)
+import GHC.Generics (Generic)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
@@ -89,6 +91,8 @@ data Server = Server
 -- | A document's latest text and version, and the moves of the changes
 --   that led to it, newest first, each from one version to the next.
 data Edits = Edits {edText :: T.Text, edVersion :: Int32, edMoves :: [(Int32, Int32, Move)]}
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 type Lsp = LspM Config
 
@@ -137,10 +141,13 @@ handlers srv =
             change = \case
               TextDocumentContentChangeEvent (InL c) -> Left (c ^. L.range . L.start, c ^. L.range . L.end, c ^. L.text)
               TextDocumentContentChangeEvent (InR c) -> Right (c ^. L.text)
-        liftIO . atomically . modifyTVar' (srvEdits srv) . flip M.adjust nuri $ \e ->
-          let (text, move) = applyChanges (edText e) (map change (p ^. L.contentChanges))
-              version = p ^. L.textDocument . L.version
-           in Edits text version (take 1000 ((edVersion e, version, move) : edMoves e))
+        liftIO do
+          previous <- M.lookup nuri <$> readTVarIO (srvEdits srv)
+          forM_ previous \e -> do
+            let (text, move) = applyChanges (edText e) (map change (p ^. L.contentChanges))
+                version = p ^. L.textDocument . L.version
+            edits <- evaluate (force (Edits text version (take 1000 ((edVersion e, version, move) : edMoves e))))
+            atomically (modifyTVar' (srvEdits srv) (M.insert nuri edits))
         changed srv nuri
     , notificationHandler SMethod_TextDocumentDidSave \msg -> do
         watching <- liftIO (readTVarIO (srvWatching srv))
@@ -387,18 +394,14 @@ schedule srv now nuri = do
 changed :: Server -> NormalizedUri -> Lsp ()
 changed srv nuri = do
   vf <- getVirtualFile nuri
-  forM_ vf \f -> liftIO do
-    good <- M.lookup nuri <$> readTVarIO (srvGood srv)
-    forM_ good \g -> do
-      g' <- movedTo srv nuri (virtualFileVersion f) (virtualFileText f) g
-      atomically (modifyTVar' (srvGood srv) (M.adjust (\old -> if snapVersion old == snapVersion g then g' else old) nuri))
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
   pending <- liftIO (M.member nuri <$> readTVarIO (srvChecks srv))
   case (vf, M.lookup nuri snaps) of
     (Just f, Just s)
       | not pending
       , snapLoaded s
-      , Just s' <- editInsideGoal (virtualFileVersion f) (virtualFileText f) s -> do
+      , Just moved <- editInsideGoal (virtualFileVersion f) (virtualFileText f) s -> do
+          s' <- liftIO (evaluate (force moved))
           liftIO (atomically (modifyTVar' (srvSnapshots srv) (M.insert nuri s')))
           publish (fromNormalizedUri nuri) (Just (snapVersion s')) (map (diagnostic s') (snapDiagnostics s'))
           refreshTokens
@@ -466,18 +469,20 @@ check srv nuri = do
     case result of
       Left e -> publish uri (Just version) [internalError e]
       Right (checked, info) -> do
-        snap <- case good of
+        assembled <- case good of
           Just g | not (snapLoaded checked) -> do
             moved <- liftIO (movedTo srv nuri version text g)
             pure checked {snapGoals = snapGoals moved, snapLastGood = True}
           _ -> pure checked
+        snap <- liftIO (evaluate (force assembled))
+        info' <- liftIO (evaluate (force info))
         superseded <- liftIO $ atomically do
           stored <- M.lookup nuri <$> readTVar (srvSnapshots srv)
           let newer = maybe False ((> version) . snapVersion) stored
           unless newer do
             when (snapLoaded snap) (modifyTVar' (srvGood srv) (M.insert nuri snap))
             modifyTVar' (srvSnapshots srv) (M.insert nuri snap)
-            modifyTVar' (srvGoalInfo srv) (M.insert nuri info)
+            modifyTVar' (srvGoalInfo srv) (M.insert nuri info')
             modifyTVar' (srvProbes srv) (M.filterWithKey \(u, v, _) _ -> u /= nuri || v >= version)
           pure newer
         unless superseded $ publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
@@ -625,7 +630,7 @@ movedTo :: Server -> NormalizedUri -> Int32 -> T.Text -> Snapshot -> IO Snapshot
 movedTo srv nuri version text s = do
   edits <- M.lookup nuri <$> readTVarIO (srvEdits srv)
   let chain from = \case
-        _ | from == version -> Just (Move Just Just)
+        _ | from == version -> Just mempty
         (a, b, m) : rest | a == from, b <= version -> andThen m <$> chain b rest
         _ -> Nothing
       consistent e = edVersion e /= version || edText e == text

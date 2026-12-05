@@ -15,6 +15,8 @@ common shared
     PatternSynonyms
     TupleSections
     DerivingStrategies
+    DeriveAnyClass
+    DeriveGeneric
     StrictData
   ghc-options: -Wall -Wno-name-shadowing -Wno-unused-do-bind
 
@@ -48,6 +50,7 @@ library
     async,
     bytestring,
     containers,
+    deepseq,
     directory,
     filepath,
     lens,

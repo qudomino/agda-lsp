@@ -71,11 +71,14 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Agda.Interaction.Options.Warnings (warningNameToString)
 import Agda.TypeChecking.Errors.Names (typeErrorString)
+import Control.DeepSeq (NFData)
 import Data.Foldable qualified as F
+import GHC.Generics (Generic)
 import Data.Int (Int32)
 
 data DefSite = DefSite {dsModule :: T.Text, dsFile :: Maybe FilePath, dsPos :: Int}
-  deriving stock (Eq, Ord, Show)
+  deriving stock (Eq, Ord, Show, Generic)
+  deriving anyclass (NFData)
 
 data Token = Token
   { tokFrom :: Int
@@ -86,6 +89,8 @@ data Token = Token
   , tokDef :: Maybe DefSite
   , tokHere :: Bool
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data NameInfo = NameInfo
   { niName :: T.Text
@@ -94,6 +99,8 @@ data NameInfo = NameInfo
   , niType :: T.Text
   , niFile :: Maybe FilePath
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data Goal = Goal
   { goalId :: Int
@@ -103,9 +110,12 @@ data Goal = Goal
   , goalContext' :: [(T.Text, T.Text)]
   , goalSites :: [(Int, T.Text)]
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data Severity = SevError | SevWarning | SevInfo
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (NFData)
 
 data Diag = Diag
   { diagRange :: Maybe (Int, Int)
@@ -113,6 +123,8 @@ data Diag = Diag
   , diagMessage :: T.Text
   , diagCode :: Maybe T.Text
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data Symbol = Symbol
   { symName :: T.Text
@@ -122,8 +134,12 @@ data Symbol = Symbol
   , symTo :: Int
   , symChildren :: [Symbol]
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data Entry = Entry {entryName :: T.Text, entryKind :: T.Text, entryQualified :: T.Text}
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data Snapshot = Snapshot
   { snapFile :: FilePath
@@ -146,6 +162,8 @@ data Snapshot = Snapshot
   , snapExported :: Maybe (Set.Set (T.Text, Int))
   , snapDeclarations :: [(Int, Int)]
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 tokenAt :: Snapshot -> Int -> Maybe Token
 tokenAt s off = case IM.lookupLE off (snapTokens s) of

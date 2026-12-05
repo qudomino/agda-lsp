@@ -38,7 +38,7 @@ import Agda.Utils.WithDefault (lensKeepDefault)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM (newTChanIO, newTVarIO)
 import Control.Exception (IOException, bracket_, finally, onException, try)
-import Control.Monad (when)
+import Control.Monad (mfilter, when)
 import Data.ByteString qualified as BS
 import Data.Text.Encoding qualified as TE
 import AgdaLsp.Text (agdaText)
@@ -65,6 +65,7 @@ data Session = Session
   , sesHighlighting :: IORef HighlightingInfo
   , sesActive :: IORef (Maybe FilePath)
   , sesProgress :: IORef (M.Map FilePath (T.Text -> IO ()))
+  , sesCaches :: IORef (M.Map FilePath LoadedFileCache)
   }
 
 newSession :: IO Session
@@ -78,7 +79,9 @@ newSession = do
   lock <- newMVar ()
   active <- newIORef Nothing
   progress <- newIORef M.empty
-  let s = Session lock ref (initCommandState queue) saved good out hl active progress
+  caches <- newIORef M.empty
+  let interactive = (initCommandState queue) {optionsOnReload = (optionsOnReload (initCommandState queue)) {optGHCiInteraction = True}}
+      s = Session lock ref interactive saved good out hl active progress caches
   runTC s do
     setBackends builtinBackends
     setInteractionOutputCallback \r -> case r of
@@ -123,9 +126,12 @@ inState s states file act = withMVar (sesLock s) \_ -> (`finally` writeIORef (se
       writeTCStateRef (sesTC s) (set lensPersistentState (before ^. lensPersistentState) st)
       pure cs
     Nothing -> pure (sesFresh s)
+  cache <- M.lookup file <$> readIORef (sesCaches s)
+  writeTCStateRef (sesTC s) . set stLoadedFileCache cache =<< readTCStateRef (sesTC s)
   writeIORef (sesOutput s) []
   (a, cs) <- runTC s (runStateT act start) `onException` writeTCStateRef (sesTC s) before
   after <- readTCStateRef (sesTC s)
+  modifyIORef' (sesCaches s) (M.alter (const (mfilter (null . lfcCurrent) (after ^. stLoadedFileCache))) file)
   if isJust (theCurrentFile cs)
     then do
       modifyIORef' (sesSaved s) (M.insert file (after, cs))
@@ -143,6 +149,7 @@ forget :: Session -> FilePath -> IO ()
 forget s file = withMVar (sesLock s) \_ -> do
   modifyIORef' (sesSaved s) (M.delete file)
   modifyIORef' (sesGood s) (M.delete file)
+  modifyIORef' (sesCaches s) (M.delete file)
 
 loadText :: [String] -> FilePath -> T.Text -> CommandM (Either TCErr CheckResult)
 loadText args file text = do

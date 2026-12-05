@@ -18,7 +18,8 @@ A check of a document:
 1. waits 300 ms after the last change to the document (debounce), and is
    cancelled if another change arrives first;
 2. restores the state saved after the document's last check (or a fresh one),
-   keeping the persistent state, i.e. the interfaces loaded so far;
+   keeping the persistent state, i.e. the interfaces loaded so far, but with
+   the document's own declaration cache (below);
 3. parses the editor's text: `parseSourceText`, a copy of
    `Agda.Interaction.Imports.parseSource` that takes the text instead of
    reading the file. It gives Agda a copy of the text in an array of its own:
@@ -29,6 +30,20 @@ A check of a document:
    the real file;
 5. builds a `Snapshot` from the resulting state (below), saves the state for the
    document, and publishes diagnostics.
+
+The session runs with `optGHCiInteraction`, the option of Agda's interactive
+mode (`--interaction`), which turns on Agda's declaration cache
+(`Agda.TypeChecking.Monad.Caching`): a check records the state after each
+declaration, and the next check of the same module restores it for each
+declaration that is unchanged and preceded only by unchanged ones, checking
+from the first change on. Agda keeps one cache, in the persistent state, for
+the last module checked; the server keeps one per open document instead,
+storing `stLoadedFileCache` after a check and restoring it before the next one,
+so that checking another file does not discard it. A cache whose current log
+is not empty (a check stopped midway) is not stored, since Agda only ever
+starts from an empty one. The option otherwise changes only the directory in
+which the GHC and LaTeX back ends work, which is what compiling from the
+Emacs mode does too.
 
 Imported modules are read from disk. Unsaved changes in an open document reach
 the documents importing it only once saved; this keeps the interfaces in the

@@ -5,10 +5,9 @@
 
 module AgdaLsp.Server (run) where
 
-import Agda.Interaction.Base (CommandState (..), ComputeMode (..), Interaction' (..), Rewrite (..), UseForce (..))
+import Agda.Interaction.Base (ComputeMode (..), Interaction' (..), Rewrite (..), UseForce (..))
 import Agda.Syntax.Common.Pretty (prettyShow)
 import Control.Applicative ((<|>))
-import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
 import Agda.Interaction.JSON (encodeTCM)
@@ -38,7 +37,7 @@ import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Except (catchError)
-import Control.Monad.State (lift, modify)
+import Control.Monad.State (lift)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.Aeson.Key qualified as Key
@@ -1061,8 +1060,7 @@ runCommand srv uri pos r = do
                 | unsaved -> failure "compiling reads the file from disk: save it first"
                 | otherwise -> do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
-                      asInteraction st = st {optionsOnReload = (optionsOnReload st) {optGHCiInteraction = True}}
-                      isolated = if compiling then \act -> localStateCommandM (modify asInteraction >> act) else id
+                      isolated = if compiling then localStateCommandM else id
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of

@@ -7,7 +7,8 @@ panel. See `docs/DESIGN.md` for how it works.
 ## Features
 
 - Checking while you type (debounced, cancelled by newer edits), of the
-  editor's text rather than the saved file. Typing inside a hole does not
+  editor's text rather than the saved file. As in the Emacs mode, a check
+  after an edit reuses Agda's results for the declarations before it. Typing inside a hole does not
   check again, and when the file has an error elsewhere the goals of the
   last successful check stay usable.
 - Diagnostics: errors, warnings and unsolved metas, with Agda's name for

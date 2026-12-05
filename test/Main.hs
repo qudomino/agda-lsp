@@ -457,6 +457,39 @@ tests root =
         liftIO do
           assertBool ("abort took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 2)
           assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
+    , testCase "after an edit, Agda's cache skips the declarations before it that did not change, though another file was checked in between" $ session root do
+        let text after = T.unlines
+              [ "module Cached where"
+              , ""
+              , "open import Agda.Builtin.Nat"
+              , "open import Agda.Builtin.Equality"
+              , ""
+              , "fib : Nat → Nat"
+              , "fib zero = zero"
+              , "fib (suc zero) = suc zero"
+              , "fib (suc (suc n)) = fib n + fib (suc n)"
+              , ""
+              , "slow : fib 31 ≡ 1346269"
+              , "slow = refl"
+              , ""
+              , "after : Nat"
+              , "after = " <> after
+              ]
+        liftIO (TIO.writeFile (root </> "Cached.agda") (text "1"))
+        t0 <- liftIO getCurrentTime
+        (doc, first) <- openChecked "Cached.agda"
+        t1 <- liftIO getCurrentTime
+        (other, _) <- openChecked "Goals.agda"
+        _ <- run other (Position 0 0) "load" []
+        changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument (text "2")))]
+        t2 <- liftIO getCurrentTime
+        second <- recheck
+        t3 <- liftIO getCurrentTime
+        let full = diffUTCTime t1 t0
+            again = diffUTCTime t3 t2
+        liftIO do
+          assertEqual "no errors" ([], []) (first, second)
+          assertBool ("the first check took " <> show full <> ", the second " <> show again) (again * 2 < full)
     , testCase "during a long check, requests are answered from the last check, moved to the new text" $ session root do
         liftIO . TIO.writeFile (root </> "Moving.agda") . T.unlines $
           [ "module Moving where"

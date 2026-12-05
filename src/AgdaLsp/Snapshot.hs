@@ -11,6 +11,9 @@ module AgdaLsp.Snapshot
   , Entry (..)
   , takeSnapshot
   , highlighting
+  , warningDiag
+  , shownIn
+  , moduleText
   , moduleFiles
   , failedSnapshot
   , tokenAt

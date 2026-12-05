@@ -516,6 +516,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     if (client?.isRunning()) await client.sendRequest("agda/abort", {});
   });
   register("restart", restart);
+  register("checkProject", async () => {
+    const editor = agdaEditor();
+    const c = client;
+    if (!editor || !c?.isRunning()) {
+      void vscode.window.showInformationMessage("Open an Agda file of the project to check it.");
+      return;
+    }
+    const uri = c.code2ProtocolConverter.asUri(editor.document.uri);
+    const result = (await c.sendRequest("workspace/executeCommand", { command: "agda.checkProject", arguments: [{ uri }] })) as { modules: number; withProblems: number } | null;
+    if (result)
+      void vscode.window.showInformationMessage(
+        result.withProblems
+          ? `Checked ${result.modules} modules that are not open; ${result.withProblems} have errors or warnings (see Problems).`
+          : `Checked ${result.modules} modules that are not open; none has errors or warnings.`,
+      );
+  });
   register("showPanel", () => view?.show(true));
   register("setRewrite", setRewrite);
   register("chooseAgda", chooseAgda);

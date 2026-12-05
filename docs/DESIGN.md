@@ -137,6 +137,24 @@ there. The goals result says when it describes an older text.
 | `agda/progress` notification | Agda's running messages during a check (`Checking M (file).`), with the document version, then `done` when the check ends for any reason |
 | `agda/display` notification | what a command displays, as Agda's JSON interaction mode encodes it |
 
+## The project
+
+A file's project is the set of modules under the include directories of its
+libraries (`projectDirectories`), or under its project root when it has no
+`.agda-lib`. The modules that are not open are loaded as importing them
+would load them (`importModule`, `Agda.Interaction.Imports.getNonMainModuleInfo`,
+from a reset state with the module's own options): from the interface when
+the module's text and its imports are unchanged since the interface was
+written, and otherwise by checking the module, which writes its interface
+unless it has unsolved metas. Agda decides what is up to date; the server
+keeps, per module, the uses of names taken from the highlighting of the
+loaded interface, by the interface's full hash.
+
+- **Check project** (`agda.checkProject`) loads every such module in turn,
+  each under the session's lock, so that checks of open documents are not
+  held up for more than one module, and publishes their warnings, or the
+  error that stopped them, for their files.
+
 ## Agda's commands
 
 Every command of Agda's Emacs mode runs through Agda's own implementation

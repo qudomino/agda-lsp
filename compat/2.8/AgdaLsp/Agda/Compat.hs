@@ -23,8 +23,10 @@ module AgdaLsp.Agda.Compat
   , runningInfoText
   , setBackends
   , setCurrentFilePath
+  , sourceExtensions
   ) where
 
+import Agda.Syntax.Parser.Literate (literateProcessors)
 import Agda.Interaction.Base (CommandState, ComputeMode, Interaction, Rewrite)
 import Agda.Interaction.Base qualified as IB
 import Agda.Interaction.BasicOps qualified as B
@@ -123,3 +125,7 @@ refreshInverseScope = pure ()
 -- | The label of an aspect that only some versions of Agda have.
 aspectLabel :: Asp.Aspect -> Maybe T.Text
 aspectLabel _ = Nothing
+
+-- | The extensions of the files Agda reads as modules.
+sourceExtensions :: [String]
+sourceExtensions = ".agda" : map fst literateProcessors

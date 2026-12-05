@@ -23,8 +23,10 @@ module AgdaLsp.Agda.Compat
   , runningInfoText
   , setBackends
   , setCurrentFilePath
+  , sourceExtensions
   ) where
 
+import Agda.Syntax.Parser.Literate (literateExts)
 import Agda.Syntax.Abstract.Name (AbstractModule (..), AbstractName (..), KindOfName (..))
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
@@ -112,3 +114,7 @@ aspectLabel :: Asp.Aspect -> Maybe T.Text
 aspectLabel = \case
   Asp.URL _ -> Just "link"
   _ -> Nothing
+
+-- | The extensions of the files Agda reads as modules.
+sourceExtensions :: [String]
+sourceExtensions = ".agda" : literateExts

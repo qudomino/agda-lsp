@@ -28,6 +28,11 @@ panel. See `docs/DESIGN.md` for how it works.
 - Go to definition, references and highlights of a name, document and
   workspace symbols, folding, rename of local names, completion of keywords,
   names in scope, qualified names and local variables.
+- The project: **Agda: Check project** checks the modules of the current
+  file's project (the include directories of its `.agda-lib`, or its project
+  root) that are not open, as importing them would: a module whose interface
+  and imports are up to date is read from its interface, and the others are
+  checked. Their errors and warnings appear in Problems.
 - Every command of Agda's Emacs mode, run by Agda's own implementation: give,
   refine, introduce, elaborate and give, case split, auto, solve, helper
   function, goal type and context (with inferred or checked type), infer,

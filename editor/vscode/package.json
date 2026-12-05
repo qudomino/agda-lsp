@@ -463,6 +463,11 @@
         "command": "agda-lsp.chooseAgda",
         "title": "Choose Agda version",
         "category": "Agda"
+      },
+      {
+        "command": "agda-lsp.checkProject",
+        "title": "Check project",
+        "category": "Agda"
       }
     ],
     "menus": {

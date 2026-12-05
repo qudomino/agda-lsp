@@ -10,6 +10,9 @@ module AgdaLsp.Agda.Session
   , forget
   , loadText
   , runInteractionCommand
+  , withAgda
+  , projectDirectories
+  , importModule
   ) where
 
 import AgdaLsp.Agda.Compat (TCStateRef, currentHighlighting, newTCStateRef, readTCStateRef, writeTCStateRef, getBackends, mdOnlyAgdaBlocks, parseModule, runningInfoText, setBackends, setCurrentFilePath)
@@ -18,7 +21,7 @@ import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
 import Agda.Interaction.Base
 import Agda.Interaction.Command (CommandM)
-import Agda.Interaction.Imports (CheckResult, Source (..), pattern TypeCheck, typeCheckMain)
+import Agda.Interaction.Imports (CheckResult, Source (..), getNonMainModuleInfo, pattern TypeCheck, typeCheckMain)
 import Agda.Interaction.FindFile (rootNameModule, toIFile)
 import Agda.Interaction.InteractionTop (independent, runInteraction, sortInteractionPoints)
 import Agda.Interaction.Options
@@ -31,6 +34,7 @@ import Agda.Syntax.TopLevelModuleName
 import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Warnings (warning)
 import Agda.Utils.FileName (absolute, filePath)
+import Agda.Interaction.Library.Base (libIncludes)
 import Agda.Syntax.Concrete.Name (isNoName)
 import Agda.Utils.Singleton (singleton)
 import Agda.Utils.Time (getClockTime)
@@ -46,7 +50,7 @@ import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets, lift, modify, runStateT)
 import Data.IORef
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -141,6 +145,26 @@ inState s states file act = withMVar (sesLock s) \_ -> (`finally` writeIORef (se
       modifyIORef' (sesSaved s) (M.insert file (maybe after fst good, cs))
   pure a
 
+-- | Runs Agda work that belongs to no document, keeping only what it adds to
+--   the persistent state, such as decoded interfaces.
+withAgda :: Session -> TCM a -> IO a
+withAgda s act = withMVar (sesLock s) \_ -> do
+  before <- readTCStateRef (sesTC s)
+  runTC s act `finally` do
+    after <- readTCStateRef (sesTC s)
+    writeTCStateRef (sesTC s) (set lensPersistentState (after ^. lensPersistentState) before)
+
+-- | The directories holding the modules of a file's project: the include
+--   directories of its libraries, or its project root when it has none.
+projectDirectories :: FilePath -> T.Text -> TCM [FilePath]
+projectDirectories file text = do
+  fp <- liftIO (absolute file)
+  sf <- srcFromPath fp
+  src <- parseSourceText fp sf (agdaText text)
+  pure case srcProjectLibs src of
+    [] -> [filePath (projectRoot fp (srcModuleName src))]
+    libs -> concatMap (^. libIncludes) libs
+
 reportingProgress :: Session -> FilePath -> (T.Text -> IO ()) -> IO a -> IO a
 reportingProgress s file report =
   bracket_ (modifyIORef' (sesProgress s) (M.insert file report)) (modifyIORef' (sesProgress s) (M.delete file))
@@ -201,19 +225,40 @@ checkText args fp opts0 editorText = do
     check sf = do
       src <- parseSourceText fp sf (agdaText editorText)
       warnings <- useTC stTCWarnings
-      backends <- getBackends
-      let (z, warns) = runOptM (parseBackendOptions backends args opts0)
-      mapM_ (warning . OptionWarning) warns
-      case z of
-        Left err -> typeError (OptionError err)
-        Right (_, opts) -> do
-          opts' <- addTrustedExecutables opts
-          let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
-              root = projectRoot fp (srcModuleName src)
-          setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts')
+      moduleOptions args opts0 fp src
       modifyTCLens stTCWarnings (Set.union warnings)
       ok <- typeCheckMain TypeCheck src
       pure (srcModuleName src, ok)
+
+-- | Sets Agda's options for checking a module: the server's arguments and
+--   the module's project root, with unsolved metas allowed.
+moduleOptions :: [String] -> CommandLineOptions -> AbsolutePath -> Source -> TCM ()
+moduleOptions args opts0 fp src = do
+  backends <- getBackends
+  let (z, warns) = runOptM (parseBackendOptions backends args opts0)
+  mapM_ (warning . OptionWarning) warns
+  case z of
+    Left err -> typeError (OptionError err)
+    Right (_, opts) -> do
+      opts' <- addTrustedExecutables opts
+      let allowUnsolved = over (lensOptAllowUnsolved . lensKeepDefault) (True &&)
+          root = projectRoot fp (srcModuleName src)
+      setCommandLineOptions' root (mapPragmaOptions allowUnsolved opts')
+
+-- | A module as importing it loads it: from its interface when that and the
+--   interfaces of its imports are up to date, or else checked, which writes
+--   the interface unless the module has unsolved metas. The result has the
+--   module's text on disk.
+importModule :: Session -> [String] -> FilePath -> TCM (T.Text, ModuleInfo)
+importModule s args file = do
+  resetState
+  fp <- liftIO (absolute file)
+  bytes <- liftIO (BS.readFile file)
+  let text = TE.decodeUtf8Lenient (fromMaybe bytes (BS.stripPrefix (BS.pack [0xEF, 0xBB, 0xBF]) bytes))
+  sf <- srcFromPath fp
+  src <- parseSourceText fp sf (agdaText text)
+  moduleOptions args (optionsOnReload (sesFresh s)) fp src
+  (text,) <$> getNonMainModuleInfo (srcModuleName src) (Just src)
 
 -- | 'Agda.Interaction.Imports.parseSource', with the text given instead of
 --   read from the file.

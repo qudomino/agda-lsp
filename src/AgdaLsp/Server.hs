@@ -23,6 +23,8 @@ import AgdaLsp.Render (Block (..), blockDocs, displayDoc, goalDocs, nameAt, name
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
+import AgdaLsp.Project (Closed (..), Indexed (..), closedModule, sourceFiles)
+import Agda.Utils.Hash (Hash)
 import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -32,6 +34,7 @@ import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, toException, try)
+import Data.Bifunctor (bimap)
 import GHC.Generics (Generic)
 import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
 import Control.Monad
@@ -47,7 +50,7 @@ import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict qualified as M
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
@@ -87,7 +90,11 @@ data Server = Server
   , srvArgs :: TVar [String]
   , srvSites :: SiteIndex
   , srvKeywords :: [T.Text]
+  , srvIndex :: TVar (M.Map FilePath (Hash, Indexed))
+  , srvProjectDiagnostics :: TVar (S.Set FilePath)
   }
+
+
 
 -- | A document's latest text and version, and the moves of the changes
 --   that led to it, newest first, each from one version to the next.
@@ -100,7 +107,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 []
@@ -119,7 +126,7 @@ run = do
             { optTextDocumentSync =
                 Just (TextDocumentSyncOptions (Just True) (Just TextDocumentSyncKind_Incremental) Nothing Nothing (Just (InR (SaveOptions (Just False)))))
             , optCompletionTriggerCharacters = Just ['.']
-            , optExecuteCommandCommands = Just ["agda.run"]
+            , optExecuteCommandCommands = Just ["agda.run", "agda.checkProject"]
             , optServerInfo = Just (ServerInfo "agda-lsp" Nothing)
             , optSemanticTokensLegend = Just legend
             }
@@ -234,6 +241,9 @@ handlers srv =
           ("agda.run", Just [arg]) -> case J.parseEither runParams arg of
             Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
             Right (uri, pos, r) -> inBackground (runCommand srv uri pos r >>= respond . Right . InL)
+          ("agda.checkProject", Just [arg]) -> case J.parseEither (J.withObject "agda.checkProject" (J..: "uri")) arg of
+            Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
+            Right uri -> inBackground (checkProject srv uri >>= respond . bimap (\msg -> TResponseError (InL LSPErrorCodes_RequestFailed) msg Nothing) InL)
           _ -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) "expected agda.run with one argument" Nothing))
     , requestHandler SMethod_TextDocumentInlayHint \req respond -> do
         let p = req ^. L.params
@@ -363,6 +373,60 @@ handlers srv =
         abort srv
         respond (Right J.Null)
     ]
+
+diagnosticIn :: TextIndex -> Diag -> Diagnostic
+diagnosticIn ti d =
+  Diagnostic
+    (maybe (Range (Position 0 0) (Position 0 0)) (\(a, b) -> rangeOfOffsets ti a (max b a)) (diagRange d))
+    (Just case diagSeverity d of SevError -> DiagnosticSeverity_Error; SevWarning -> DiagnosticSeverity_Warning; SevInfo -> DiagnosticSeverity_Information)
+    (InR <$> diagCode d)
+    Nothing
+    (Just "agda")
+    (diagMessage d)
+    Nothing
+    Nothing
+    Nothing
+
+-- | A module that is not open, as importing it finds it.
+upToDate :: Server -> FilePath -> IO Closed
+upToDate srv file = do
+  args <- readTVarIO (srvArgs srv)
+  closedModule (srvSession srv) args (srvIndex srv) file
+
+-- | The source files of the project of a file, and of those the ones open
+--   as documents.
+projectFiles :: Server -> FilePath -> T.Text -> IO ([FilePath], M.Map FilePath Snapshot)
+projectFiles srv file text = do
+  files <- sourceFiles =<< withAgda (srvSession srv) (projectDirectories file text)
+  snaps <- readTVarIO (srvSnapshots srv)
+  open <- forM (M.toList snaps) \(u, snap) -> forM (uriToFilePath (fromNormalizedUri u)) \f -> (,snap) <$> canonicalizePath f
+  pure (files, M.fromList (catMaybes open))
+
+-- | Checks the modules of a document's project that are not open, as far as
+--   their interfaces are out of date, and reports their errors and warnings.
+checkProject :: Server -> Uri -> Lsp (Either T.Text J.Value)
+checkProject srv uri = case uriToFilePath uri of
+  Nothing -> pure (Left "the document is not a file")
+  Just file -> do
+    vf <- getVirtualFile (toNormalizedUri uri)
+    text <- maybe (liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)) (pure . virtualFileText) vf
+    (files, open) <- liftIO (projectFiles srv file text)
+    let closedFiles = [f | f <- files, M.notMember f open]
+        total = max 1 (length closedFiles)
+    withProgress "Checking the project" Nothing Cancellable \update -> do
+      reported <- forM (zip [0 :: Int ..] closedFiles) \(i, f) -> do
+        update (ProgressAmount (Just (fromIntegral (i * 100 `div` total))) (Just (T.pack (takeFileName f))))
+        outcome <- liftIO (synchronous (upToDate srv f))
+        let ds = case outcome of
+              Right (Fresh ix) -> map (diagnosticIn (ixText ix)) (ixWarnings ix)
+              Right (Failed ti problems) -> map (diagnosticIn ti) problems
+              Left e -> [Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: this module could not be checked: " <> T.pack (displayException e)) Nothing Nothing Nothing]
+        publish (filePathToUri f) Nothing ds
+        pure (f, ds)
+      let withProblems = S.fromList [f | (f, ds) <- reported, not (null ds)]
+      previous <- liftIO (atomically (swapTVar (srvProjectDiagnostics srv) withProblems))
+      forM_ (S.toList (previous S.\\ withProblems)) \f -> unless (M.member f open) (publish (filePathToUri f) Nothing [])
+      pure (Right (J.object ["modules" .= length closedFiles, "withProblems" .= S.size withProblems]))
 
 -- | The quick fixes of the diagnostics that overlap the range.
 fixActions :: Uri -> Snapshot -> Range -> [CodeAction]
@@ -611,17 +675,7 @@ refreshTokens = do
     void (sendRequest SMethod_WorkspaceSemanticTokensRefresh Nothing (const (pure ())))
 
 diagnostic :: Snapshot -> Diag -> Diagnostic
-diagnostic s d =
-  Diagnostic
-    (maybe (Range (Position 0 0) (Position 0 0)) (\(a, b) -> rangeOfOffsets (snapText s) a (max b a)) (diagRange d))
-    (Just case diagSeverity d of SevError -> DiagnosticSeverity_Error; SevWarning -> DiagnosticSeverity_Warning; SevInfo -> DiagnosticSeverity_Information)
-    (InR <$> diagCode d)
-    Nothing
-    (Just "agda")
-    (diagMessage d)
-    Nothing
-    Nothing
-    Nothing
+diagnostic s = diagnosticIn (snapText s)
 
 -- | The document's snapshot for its current text. While a check of the
 --   document is pending this waits for it a little, and then, like after an

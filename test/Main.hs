@@ -20,7 +20,7 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.Aeson.Lens (key, values, _Bool, _Integer, _String)
 import Data.Char (ord)
-import Data.List (isInfixOf, isPrefixOf)
+import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
 import Data.Text qualified as T
@@ -35,7 +35,7 @@ import Language.LSP.Test
 import System.Directory
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Environment (setEnv)
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -144,6 +144,18 @@ openSlowCheck = do
 
 recheck :: Session [Diagnostic]
 recheck = waitForDiagnostics
+
+-- | A project of its own, under the tests' directory: a module defining a
+--   name, and modules using it qualified, unqualified and under another name.
+smallProject :: FilePath -> FilePath -> IO FilePath
+smallProject root name = do
+  let dir = root </> name
+  createDirectoryIfMissing True dir
+  TIO.writeFile (dir </> (name <> ".agda-lib")) ("name: " <> T.pack name <> "\ninclude: .\n")
+  TIO.writeFile (dir </> "Thing.agda") "module Thing where\n\ndata T : Set where\n  thing : T\n"
+  TIO.writeFile (dir </> "UsesThing.agda") "module UsesThing where\n\nopen import Thing\nimport Thing as Th\n\nx : T\nx = thing\n\ny : T\ny = Th.thing\n"
+  TIO.writeFile (dir </> "UsesAlias.agda") "module UsesAlias where\n\nopen import Thing renaming (thing to alias)\n\nz : T\nz = alias\n"
+  pure dir
 
 tests :: FilePath -> TestTree
 tests root =
@@ -419,6 +431,20 @@ tests root =
     , testCase "a new import goes after the last import and the lines that continue it" $
         assertEqual "offset" (Just (1 + T.length "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n"))
           (importOffset "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n\nf = y\n")
+    , testCase "checking the project reports problems in the modules that are not open" $ do
+        dir <- smallProject root "checked"
+        TIO.writeFile (dir </> "Broken.agda") "module Broken where\n\nx = y\n"
+        session root do
+          doc <- openDoc ("checked" </> "Thing.agda") agda
+          _ <- waitForDiagnostics
+          rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.checkProject" (Just [J.object ["uri" .= (doc ^. L.uri)]]))
+          messages <- manyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand rid)
+          let diagnosticsIn :: FromServerMessage -> [(FilePath, Maybe (Int32 |? T.Text))]
+              diagnosticsIn = \case
+                FromServerMess SMethod_TextDocumentPublishDiagnostics n ->
+                  [(takeFileName f, d ^. L.code) | Just f <- [uriToFilePath (n ^. L.params . L.uri)], d <- n ^. L.params . L.diagnostics]
+                _ -> []
+          liftIO $ assertEqual "problems" [("Broken.agda", Just (InR "NotInScope"))] (concatMap diagnosticsIn messages)
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

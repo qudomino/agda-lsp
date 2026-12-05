@@ -41,7 +41,9 @@ panel. See `docs/DESIGN.md` for how it works.
   function, goal type and context (with inferred or checked type), infer,
   compute, module contents, search about, why in scope, constraints, goals,
   compile, implicit and irrelevant argument display, abort. `?` becomes
-  `{! !}` after a check, as in the Emacs mode.
+  `{! !}` after a check, as in the Emacs mode. After give, refine,
+  elaborate and give, introduce, auto and case split, the cursor moves into
+  the first hole of the text they wrote.
 - A goals panel in VS Code: Agda's progress while a file is checked (the
   modules it is checking), the goal under the cursor with its context, all
   goals, errors and warnings, and the output of the last command, rendered

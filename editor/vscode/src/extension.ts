@@ -8,6 +8,7 @@ import { Decorations } from "./decorations";
 import { agdaLanguages, GoalView, Goals, isAgda, openDefinition } from "./panel";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
+import { editedRegion, firstHoleIn, followRegion, Region } from "./editRegion";
 import { agdaStyles, Style } from "./themeColours";
 import { ancestors, distinctServers, findVersionFile, idOf, installedServers, matchedAgda, output, resolve, Server, Settings, versionFileName } from "./versions";
 
@@ -333,11 +334,14 @@ async function goals(editor: vscode.TextEditor): Promise<Goals | undefined> {
 // agda-mode shows the results of these commands as they are when no prefix is given (agda2-mode.el, agda2-maybe-normalised-asis).
 const asIsWithoutPrefix = new Set(["helperFunction", "autoOne", "autoAll", "metas", "solveAll"]);
 
+const movesToNewHole = new Set(["give", "refine", "elaborateGive", "intro", "autoOne", "makeCase"]);
+
 async function run(command: string, args: Args = {}): Promise<void> {
   const editor = agdaEditor();
   if (!editor || !client?.isRunning()) return;
   view?.show(false);
-  await client.sendRequest("workspace/executeCommand", {
+  const edit = movesToNewHole.has(command) ? trackEdit(editor.document) : undefined;
+  const result = await client.sendRequest<{ edited?: boolean } | null>("workspace/executeCommand", {
     command: "agda.run",
     arguments: [
       {
@@ -352,6 +356,57 @@ async function run(command: string, args: Args = {}): Promise<void> {
       },
     ],
   });
+  if (edit) void moveToNewHole(editor, edit, result?.edited === true);
+}
+
+interface TrackedEdit {
+  region(): Region | undefined;
+  edited: Promise<void>;
+  dispose(): void;
+}
+
+function trackEdit(document: vscode.TextDocument): TrackedEdit {
+  let region: Region | undefined;
+  let seen = (): void => undefined;
+  const edited = new Promise<void>((resolve) => (seen = resolve));
+  const listener = vscode.workspace.onDidChangeTextDocument((e) => {
+    if (e.document !== document || e.contentChanges.length === 0) return;
+    region = region ? followRegion(region, e.contentChanges) : editedRegion(e.contentChanges);
+    seen();
+  });
+  return { region: () => region, edited, dispose: () => listener.dispose() };
+}
+
+async function moveToNewHole(editor: vscode.TextEditor, edit: TrackedEdit, edited: boolean): Promise<void> {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    if (!edited) return;
+    await Promise.race([edit.edited, sleep(2000)]);
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      const region = edit.region();
+      const c = client;
+      if (!region || !c || vscode.window.activeTextEditor !== editor) return;
+      const g = await goals(editor);
+      if (!g || g.checking || g.pending || !g.loaded) continue;
+      const document = editor.document;
+      const holes = g.goals.map((goal) => {
+        const range = c.protocol2CodeConverter.asRange(goal.range);
+        return { offset: document.offsetAt(range.start), text: document.getText(range) };
+      });
+      const inside = holes.filter((h) => h.offset >= region.from && h.offset < region.to);
+      if (inside.some((h) => !h.text.startsWith("{!"))) continue;
+      const target = firstHoleIn(region, holes);
+      if (target === undefined) return;
+      const position = document.positionAt(target);
+      editor.selection = new vscode.Selection(position, position);
+      editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      return;
+    }
+  } finally {
+    edit.dispose();
+  }
 }
 
 async function holeText(editor: vscode.TextEditor): Promise<string | undefined> {

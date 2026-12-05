@@ -344,7 +344,10 @@ otherwise the command offers to create one with the version in use.
   (setting `agda-lsp.keybindings`). Commands with a goal form and a top-level
   form (infer, compute, …) use the goal under the cursor, or else ask for an
   expression. Goal commands that need an expression ask for one when the hole
-  is empty.
+  is empty. After a goal command that rewrites text (give, refine, case
+  split, …), the extension follows the range of its edit through later
+  edits, such as `?` becoming `{! !}`, and once the check after it is done,
+  moves the cursor into the first hole in that range.
 - A minimal TextMate grammar for comments, strings and pragmas; everything else
   is coloured by semantic tokens. Each literate format (Markdown, LaTeX,
   reStructuredText, Org, Typst, Forester) is a language of its own, whose

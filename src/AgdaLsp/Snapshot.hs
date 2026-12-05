@@ -28,6 +28,7 @@ import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Highlighting.Range qualified as HR
 import Agda.Interaction.Imports (CheckResult, Source (..), crInterface, crSource)
+import Agda.Syntax.Concrete qualified as C (Module (..))
 import Agda.Syntax.Concrete.Generic (foldDecl)
 import Agda.Syntax.Abstract.Name qualified as A
 import Agda.Syntax.Common (InteractionId (..), unArg)
@@ -262,7 +263,7 @@ takeSnapshot file version text result goalTypes = do
         , snapLastGood = False
         , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
-        , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (srcModule (crSource result))
+        , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (C.modDecls (srcModule (crSource result)))
         }
 
 -- | The binding sites of the names other modules can use: those the

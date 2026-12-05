@@ -12,7 +12,7 @@ module AgdaLsp.Agda.Session
   , runInteractionCommand
   ) where
 
-import AgdaLsp.Agda.Compat (currentHighlighting, getBackends, setBackends, setCurrentFilePath)
+import AgdaLsp.Agda.Compat (currentHighlighting, getBackends, runningInfoText, setBackends, setCurrentFilePath)
 import Agda.Utils.Lens (over, set, (^.))
 import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
@@ -30,7 +30,6 @@ import Agda.Syntax.Position (beginningOfFile, getRange, mkRangeFile, rangeFromAb
 import Agda.Syntax.TopLevelModuleName
 import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Warnings (warning)
-import Agda.Utils.DocTree (treeToTextNoAnn)
 import Agda.Utils.FileName (absolute, filePath)
 import Agda.Utils.IORef.Strict qualified as Strict
 import Agda.Syntax.Concrete.Name (isNoName)
@@ -87,9 +86,9 @@ newSession = do
       _ | Just info <- currentHighlighting r -> liftIO (modifyIORef' hl (<> info))
       Resp_HighlightingInfo {} -> pure ()
       Resp_ClearHighlighting {} -> pure ()
-      Resp_RunningInfo _ msg -> liftIO do
+      _ | Just msg <- runningInfoText r -> liftIO do
         reporter <- liftA2 (\file reporters -> file >>= (`M.lookup` reporters)) (readIORef active) (readIORef progress)
-        mapM_ ($ treeToTextNoAnn msg) reporter
+        mapM_ ($ msg) reporter
         modifyIORef' out (r :)
       _ -> liftIO (modifyIORef' out (r :))
   pure s

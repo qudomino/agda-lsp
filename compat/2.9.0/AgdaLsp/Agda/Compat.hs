@@ -8,6 +8,7 @@ module AgdaLsp.Agda.Compat
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
+  , runningInfoText
   , setBackends
   , setCurrentFilePath
   ) where
@@ -20,6 +21,8 @@ import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.TypeChecking.Monad (Backend, ModuleToSourceId, TCM, lensBackends, lensModuleToSourceId, setSession, useSession)
 import Agda.Utils.FileName (AbsolutePath)
+import Agda.Utils.DocTree (treeToTextNoAnn)
+import Data.Text qualified as T
 import Control.Monad.State (modify)
 
 setCurrentFilePath :: AbsolutePath -> CommandM ()
@@ -38,3 +41,8 @@ currentHighlighting = \case
 
 moduleToSource :: TCM ModuleToSourceId
 moduleToSource = useSession lensModuleToSourceId
+
+runningInfoText :: Response -> Maybe T.Text
+runningInfoText = \case
+  Resp_RunningInfo _ msg -> Just (treeToTextNoAnn msg)
+  _ -> Nothing

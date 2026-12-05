@@ -17,20 +17,20 @@ import Agda.Syntax.Common.Pretty
 import Agda.TypeChecking.Monad hiding ((.=))
 import Agda.TypeChecking.Pretty qualified as TCP
 import Agda.TypeChecking.Pretty.Warning (prettyTCWarnings')
-import Agda.Utils.DocTree (renderToTree, renderTree')
+import Text.PrettyPrint.Annotated.HughesPJ qualified as P
+import Control.Monad.State (execState, modify)
 import Agda.Utils.Null (empty, null)
 import Agda.Utils.Time (CPUTime)
 import Agda.VersionCommit (versionWithCommitInfo)
 import AgdaLsp.Aspect
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt)
-import Control.Applicative ((<|>))
 import Control.Monad (forM)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.List qualified as List
 import Data.Map.Strict qualified as M
 import Data.HashMap.Strict qualified as HMap
-import Data.Maybe (isJust, maybeToList)
+import Data.Maybe (catMaybes, isJust, listToMaybe, maybeToList)
 import Data.Set qualified as S
 import Agda.Syntax.Abstract.Name (nameBindingSite, qnameName)
 import Agda.Syntax.Internal (ConHead (..))
@@ -170,7 +170,7 @@ siteKinds index docs = do
   found <- definitionsAt index wanted
   pure (M.fromList [(site, nameKindOf (theDef d)) | (site, _, d) <- found])
   where
-    wanted = S.fromList [s | doc <- docs, (_, Just a) <- renderTree' (\t -> [(t, Nothing)]) (\a -> map \(t, i) -> (t, i <|> Just a)) (renderToTree doc), Just s <- [defSiteKey a]]
+    wanted = S.fromList [s | doc <- docs, (_, Just a) <- annotatedText doc, Just s <- [defSiteKey a]]
 
 nameAt :: SiteIndex -> T.Text -> Int -> TCM (Maybe J.Value)
 nameAt index m off = do
@@ -204,12 +204,21 @@ nameKindOf = \case
   Function {funProjection = Right p} | isJust (projProper p) -> Asp.Field
   _ -> Asp.Function
 
-segmentsJSON :: M.Map T.Text FilePath -> M.Map (T.Text, Int) Asp.NameKind -> Doc -> [J.Value]
-segmentsJSON modules kinds doc = concatMap segment (merge (renderTree' (\t -> [(t, Nothing)]) annotate (renderToTree doc)))
+-- | A document's text, laid out as Agda's 'render' does, in pieces with
+--   the innermost annotation each lies in.
+annotatedText :: Doc -> [(T.Text, Maybe Asp.Aspects)]
+annotatedText doc = reverse (snd (execState (P.renderDecoratedM open close piece (pure ()) doc) ([], [])))
   where
-    annotate a = map \(t, inner) -> (t, inner <|> Just a)
+    open a = modify \(stack, out) -> (if null a then Nothing : stack else Just a : stack, out)
+    close _ = modify \(stack, out) -> (drop 1 stack, out)
+    piece "" = pure ()
+    piece t = modify \(stack, out) -> (stack, (T.pack t, listToMaybe (catMaybes stack)) : out)
+
+segmentsJSON :: M.Map T.Text FilePath -> M.Map (T.Text, Int) Asp.NameKind -> Doc -> [J.Value]
+segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
+  where
     merge = \case
-      (t1, Nothing) : (t2, Nothing) : rest -> merge ((t1 <> t2, Nothing) : rest)
+      (t1, a1) : (t2, a2) : rest | a1 == a2 -> merge ((t1 <> t2, a1) : rest)
       x : rest -> x : merge rest
       [] -> []
     segment (t, Nothing) = [J.object ["text" .= t]]

@@ -55,6 +55,7 @@ library
     lsp ^>=2.8,
     lsp-types,
     mtl,
+    pretty,
     stm,
     text,
     time,

@@ -8,6 +8,7 @@ module AgdaLsp.Agda.Compat
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
+  , runningInfoText
   , setBackends
   , setCurrentFilePath
   ) where
@@ -24,6 +25,8 @@ import Agda.Interaction.Response (Info_Error, Response, Response_boot (..))
 import Agda.TypeChecking.Monad (Backend, ModuleToSourceId, TCM, setTCLens, stBackends, stModuleToSourceId, useTC)
 import Agda.TypeChecking.Pretty qualified as TCP
 import Agda.Utils.FileName (AbsolutePath)
+import Agda.Utils.DocTree (treeToTextNoAnn)
+import Data.Text qualified as T
 import Control.Monad.State (evalStateT, lift)
 
 setCurrentFilePath :: AbsolutePath -> CommandM ()
@@ -52,3 +55,8 @@ prettyInfoError err = snd <$> EmacsTop.prettyInfoError err
 
 moduleToSource :: TCM ModuleToSourceId
 moduleToSource = useTC stModuleToSourceId
+
+runningInfoText :: Response -> Maybe T.Text
+runningInfoText = \case
+  Resp_RunningInfo _ msg -> Just (treeToTextNoAnn msg)
+  _ -> Nothing

@@ -49,7 +49,8 @@ panel. See `docs/DESIGN.md` for how it works.
   goals, errors and warnings, and the output of the last command, rendered
   as Agda prints them, in the theme's colours, with names that link to
   their definition and show their type on hover. Errors, and the locations
-  Agda prints, link to their place in the file.
+  Agda prints, link to their place in the file. Its settings button chooses
+  the normalisation, the compute mode and how Agda prints terms.
 - Names in hovers, and each module of a qualified name, link to their
   definition.
 - Library files (`.agda-lib`): highlighting; Agda's errors and warnings in
@@ -203,9 +204,20 @@ On macOS, `Ctrl+Space` selects the previous input source unless that
 shortcut is turned off in System Settings → Keyboard → Keyboard Shortcuts →
 Input Sources.
 
-The normalisation of goals and types is the setting `agda-lsp.rewrite`, also
-chosen in the panel; the panel names the normalisation (or, for compute, the
-compute mode) that each goal and result was produced with. As in the Emacs mode, show goals, auto, solve (outside a
+The panel's settings button chooses, for the current workspace, the
+normalisation of goals and types, the compute mode, and Agda's printing
+options: whether implicit arguments, irrelevant arguments and all arguments
+of metavariables are shown, whether pattern synonyms are kept, and whether
+projections are written after their argument. Until a workspace chooses
+them, the normalisation and the compute mode are the settings
+`agda-lsp.rewrite` and `agda-lsp.computeMode`, and the printing options are
+Agda's defaults. The printing options are given to Agda before
+`agda-lsp.agdaArgs`, so those arguments, a library's flags and a file's
+`OPTIONS` take precedence over them; changing one checks the open documents
+again. The toggle and show/hide commands for implicit and irrelevant
+arguments (`C-c C-x C-h`, `C-c C-x C-i`) change the same options. The panel
+names the normalisation (or, for compute, the compute mode) that each goal
+and result was produced with. As in the Emacs mode, show goals, auto, solve (outside a
 goal) and the helper function type show their results as they are unless a
 normalisation is asked for. A key binding can pass another one to a command:
 
@@ -216,8 +228,9 @@ normalisation is asked for. A key binding can pass another one to a command:
 ## Settings
 
 - `agda-lsp.agdaArgs`: Agda's command-line options.
-- `agda-lsp.rewrite`, `agda-lsp.computeMode`, `agda-lsp.backend`: defaults
-  for the commands.
+- `agda-lsp.rewrite`, `agda-lsp.computeMode`: the normalisation and compute
+  mode until a workspace chooses them in the panel.
+- `agda-lsp.backend`: the backend of *Compile*.
 - `agda-lsp.decorations.hidden`: kinds of decorations not to show.
 - `agda-lsp.keybindings`: the Emacs mode's key chords.
 - `agda-lsp.panel.followEditor`: close the secondary side bar when you move

@@ -206,7 +206,7 @@
             "Normalised"
           ],
           "default": "Simplified",
-          "markdownDescription": "How goals, contexts and inferred types are normalised, unless a command is given another normalisation."
+          "markdownDescription": "How goals, contexts and inferred types are normalised, unless a command is given another normalisation, until a workspace chooses a normalisation in the goals panel."
         },
         "agda-lsp.computeMode": {
           "type": "string",
@@ -217,7 +217,7 @@
             "UseShowInstance"
           ],
           "default": "DefaultCompute",
-          "markdownDescription": "How *Compute normal form* evaluates."
+          "markdownDescription": "How *Compute normal form* evaluates, until a workspace chooses a compute mode in the goals panel."
         },
         "agda-lsp.backend": {
           "type": "string",

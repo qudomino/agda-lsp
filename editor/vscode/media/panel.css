@@ -3,7 +3,15 @@ pre, li { font-family: var(--vscode-editor-font-family); font-size: var(--vscode
 pre { margin: 4px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 header { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
 header .file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-header select { margin-left: auto; flex: none; max-width: 50%; }
+header .settings-toggle { margin-left: auto; flex: none; display: flex; padding: 2px; background: none; color: var(--vscode-descriptionForeground); border-radius: 3px; }
+header .settings-toggle:hover, header .settings-toggle.open { color: var(--vscode-foreground); background: var(--vscode-toolbar-hoverBackground); }
+.settings { display: grid; row-gap: 4px; margin: 4px 0 8px; padding: 6px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.settings .choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+.settings .choice select { max-width: 100%; }
+.settings h4 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 6px 0 0; font-weight: 600; }
+.settings .option { display: flex; align-items: center; gap: 6px; }
+.settings .option input { margin: 0; }
+.settings p { margin: 4px 0 0; font-size: 0.9em; }
 h3 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; font-weight: 600; }
 select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); }
 .tag { flex: none; display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 0.8em; line-height: 1.5; font-weight: normal; letter-spacing: normal; text-transform: none; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-panel-border); white-space: nowrap; vertical-align: 1px; }

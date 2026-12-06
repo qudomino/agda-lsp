@@ -114,9 +114,22 @@ interface NameInfo {
   kind: string;
 }
 
+interface PrintingOption {
+  name: string;
+  label: string;
+  on: boolean;
+}
+
+interface Settings {
+  rewrite: string;
+  computeMode: string;
+  printing: PrintingOption[];
+}
+
 type Incoming =
   | { kind: "styles"; styles: Record<string, Style> }
-  | { kind: "goals"; goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string }
+  | { kind: "settings"; settings: Settings }
+  | { kind: "goals"; goals: Goals; goal: GoalDetails | null; uri: string; file: string }
   | { kind: "display"; uri: string; display: Display }
   | { kind: "description"; id: number; info: NameInfo | null }
   | { kind: "progress"; uri: string; lines: string[] }
@@ -126,6 +139,8 @@ type Outgoing =
   | { kind: "ready" }
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
+  | { kind: "computeMode"; value: string }
+  | { kind: "printing"; option: string; value: boolean }
   | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number }
   | { kind: "select"; range: Range }
@@ -144,13 +159,15 @@ interface Tooltip {
 
 interface State {
   styles: Record<string, Style>;
-  view?: { goals: Goals; goal: GoalDetails | null; rewrite: string; uri: string; file: string };
+  settings?: Settings;
+  settingsOpen?: boolean;
+  view?: { goals: Goals; goal: GoalDetails | null; uri: string; file: string };
   display?: { uri: string; display: Display };
   tooltip?: Tooltip;
   progress?: { uri: string; lines: string[] };
 }
 
-type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" } | { kind: "dismiss" };
+type Action = Incoming | { kind: "hover"; tooltip: Tooltip } | { kind: "leave" } | { kind: "dismiss" } | { kind: "toggleSettings" };
 
 let nextTooltip = 0;
 
@@ -166,6 +183,10 @@ function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "styles":
       return { ...state, styles: action.styles, tooltip: undefined };
+    case "settings":
+      return { ...state, settings: action.settings };
+    case "toggleSettings":
+      return { ...state, settingsOpen: !state.settingsOpen };
     case "goals": {
       const shown = goalDisplay(state.display?.display);
       const stale = shown && (state.display?.uri !== action.uri || action.goal?.goal !== shown.goal);
@@ -445,6 +466,52 @@ function Output({ display, styles, dispatch }: { display: Display; styles: Recor
   }
 }
 
+const rewriteChoices = ["AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"];
+const computeChoices = ["DefaultCompute", "HeadCompute", "IgnoreAbstract", "UseShowInstance"];
+
+const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function Choice({ label, value, choices, onChange }: { label: string; value: string; choices: string[]; onChange: (value: string) => void }) {
+  return (
+    <label class="choice">
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onChange((e.currentTarget as HTMLSelectElement).value)}>
+        {choices.map((c) => (
+          <option key={c} value={c}>
+            {capitalised(modeLabels[c] ?? c)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function SettingsSection({ settings }: { settings: Settings }) {
+  return (
+    <section class="settings">
+      <Choice label="Normalisation" value={settings.rewrite} choices={rewriteChoices} onChange={(value) => vscode.postMessage({ kind: "rewrite", value })} />
+      <Choice label="Compute mode" value={settings.computeMode} choices={computeChoices} onChange={(value) => vscode.postMessage({ kind: "computeMode", value })} />
+      <h4>Show</h4>
+      {settings.printing.map((o) => (
+        <label key={o.name} class="option" title={`--${o.name}`}>
+          <input type="checkbox" checked={o.on} onChange={(e) => vscode.postMessage({ kind: "printing", option: o.name, value: (e.currentTarget as HTMLInputElement).checked })} />
+          {o.label}
+        </label>
+      ))}
+      <p class="dim">These apply to this workspace. Changing what is shown checks the open documents again; options in a file or in agda-lsp.agdaArgs take precedence.</p>
+    </section>
+  );
+}
+
+const settingsIcon = (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+    <path d="M2 4h12M2 8h12M2 12h12" />
+    <circle cx="5" cy="4" r="1.6" fill="var(--vscode-sideBar-background)" />
+    <circle cx="11" cy="8" r="1.6" fill="var(--vscode-sideBar-background)" />
+    <circle cx="7" cy="12" r="1.6" fill="var(--vscode-sideBar-background)" />
+  </svg>
+);
+
 function Panel() {
   const [state, dispatch] = useReducer(reduce, { styles: {} });
 
@@ -472,14 +539,11 @@ function Panel() {
             </span>
           </>
         ) : null}
-        <select title="Normalisation" value={view?.rewrite} onChange={(e) => vscode.postMessage({ kind: "rewrite", value: (e.currentTarget as HTMLSelectElement).value })}>
-          <option value="AsIs">As is</option>
-          <option value="Instantiated">Instantiated</option>
-          <option value="HeadNormal">Head normal</option>
-          <option value="Simplified">Simplified</option>
-          <option value="Normalised">Normalised</option>
-        </select>
+        <button class={`settings-toggle${state.settingsOpen ? " open" : ""}`} title="Display settings" aria-expanded={state.settingsOpen ? "true" : "false"} onClick={() => dispatch({ kind: "toggleSettings" })}>
+          {settingsIcon}
+        </button>
       </header>
+      {state.settingsOpen && state.settings ? <SettingsSection settings={state.settings} /> : null}
       {state.progress && state.progress.uri === view?.uri ? (
         <>
           <h3>Checking</h3>

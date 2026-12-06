@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
 import { Decorations } from "./decorations";
-import { agdaLanguages, GoalView, Goals, isAgda, openDefinition } from "./panel";
+import { agdaLanguages, GoalView, Goals, isAgda, openDefinition, PanelSettings, Printing, printingOptions } from "./panel";
 import { codeHtml, HoverSegment } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { editedRegion, firstHoleIn, followRegion, Region } from "./editRegion";
@@ -19,6 +19,14 @@ let state: vscode.Memento | undefined;
 
 function currentRewrite(): Rewrite {
   return state?.get<Rewrite>("agda-lsp.rewrite") ?? config().get<Rewrite>("rewrite", "Simplified");
+}
+
+function currentComputeMode(): string {
+  return state?.get<string>("agda-lsp.computeMode") ?? config().get<string>("computeMode", "DefaultCompute");
+}
+
+function chosenPrinting(): Printing {
+  return state?.get<Printing>("agda-lsp.printing") ?? {};
 }
 
 const rewrites = ["AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"] as const;
@@ -35,6 +43,24 @@ interface Args {
 
 function config(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration("agda-lsp");
+}
+
+function panelSettings(): PanelSettings {
+  const chosen = chosenPrinting();
+  return { rewrite: currentRewrite(), computeMode: currentComputeMode(), printing: Object.fromEntries(printingOptions.map((o) => [o.name, chosen[o.name] ?? o.byDefault])) };
+}
+
+async function choose(name: "rewrite" | "computeMode", value: string): Promise<void> {
+  await state?.update(`agda-lsp.${name}`, value);
+  view?.settingsChanged();
+  view?.refreshSoon();
+}
+
+async function setPrinting(option: string, on?: boolean): Promise<void> {
+  const chosen = chosenPrinting();
+  await state?.update("agda-lsp.printing", { ...chosen, [option]: on ?? !panelSettings().printing[option] });
+  view?.settingsChanged();
+  if (client?.isRunning()) await client.sendNotification("workspace/didChangeConfiguration", { settings: { "agda-lsp": { printing: chosenPrinting() } } });
 }
 
 let status: vscode.StatusBarItem | undefined;
@@ -236,6 +262,11 @@ clientOptions.middleware!.workspace = {
     if (restarting > 0 || !client?.isRunning()) return;
     await next(sections).catch(() => undefined);
   },
+  configuration: async (params, token, next) => {
+    const answers = await next(params, token);
+    if (!Array.isArray(answers)) return answers;
+    return answers.map((answer, i) => (params.items[i]?.section === "agda-lsp" && answer && typeof answer === "object" ? { ...answer, printing: chosenPrinting() } : answer));
+  },
 };
 
 let watched: string | undefined;
@@ -349,7 +380,7 @@ async function run(command: string, args: Args = {}): Promise<void> {
         position: client.code2ProtocolConverter.asPosition(editor.selection.active),
         command,
         rewrite: args.rewrite ?? (asIsWithoutPrefix.has(command) ? "AsIs" : currentRewrite()),
-        computeMode: args.computeMode ?? config().get<string>("computeMode", "DefaultCompute"),
+        computeMode: args.computeMode ?? currentComputeMode(),
         expr: args.expr,
         backend: args.backend ?? config().get<string>("backend", "GHC"),
         flag: args.flag ?? false,
@@ -481,8 +512,7 @@ async function jumpToGoal(direction: 1 | -1): Promise<void> {
 async function setRewrite(): Promise<void> {
   const pick = await vscode.window.showQuickPick([...rewrites], { placeHolder: "Normalisation for goals, contexts and types" });
   if (pick) {
-    await state?.update("agda-lsp.rewrite", pick);
-    view?.refreshSoon();
+    await choose("rewrite", pick);
   }
 }
 
@@ -514,13 +544,12 @@ export interface Api {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
-  state = context.globalState;
-  view = new GoalView(
-    context.extensionUri,
-    () => client,
-    () => currentRewrite(),
-    (value) => context.globalState.update("agda-lsp.rewrite", value),
-  );
+  state = context.workspaceState;
+  view = new GoalView(context.extensionUri, () => client, panelSettings, {
+    rewrite: (value) => choose("rewrite", value),
+    computeMode: (value) => choose("computeMode", value),
+    printing: setPrinting,
+  });
   decorations = new Decorations(() => client);
   context.subscriptions.push(decorations);
   const register = (name: string, f: (...a: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(`agda-lsp.${name}`, f));
@@ -552,12 +581,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     if (editor?.document.isDirty) await editor.document.save();
     await run("compile", { ...a, backend });
   });
-  register("toggleImplicit", () => run("toggleImplicit"));
-  register("toggleIrrelevant", () => run("toggleIrrelevant"));
-  register("showImplicit", () => run("showImplicit", { flag: true }));
-  register("hideImplicit", () => run("showImplicit", { flag: false }));
-  register("showIrrelevant", () => run("showIrrelevant", { flag: true }));
-  register("hideIrrelevant", () => run("showIrrelevant", { flag: false }));
+  register("toggleImplicit", () => setPrinting("show-implicit"));
+  register("toggleIrrelevant", () => setPrinting("show-irrelevant"));
+  register("showImplicit", () => setPrinting("show-implicit", true));
+  register("hideImplicit", () => setPrinting("show-implicit", false));
+  register("showIrrelevant", () => setPrinting("show-irrelevant", true));
+  register("hideIrrelevant", () => setPrinting("show-irrelevant", false));
   register("version", () => run("version"));
   register("give", goalCommand("give", "Expression to give"));
   register("refine", goalCommand("refineOrIntro"));
@@ -642,7 +671,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("agda-lsp.server") || e.affectsConfiguration("agda-lsp.agda") || e.affectsConfiguration("agda-lsp.agdaVersion")) void restart();
-      if (e.affectsConfiguration("agda-lsp.rewrite")) view?.refreshSoon();
+      if (e.affectsConfiguration("agda-lsp.rewrite") || e.affectsConfiguration("agda-lsp.computeMode")) {
+        view?.settingsChanged();
+        view?.refreshSoon();
+      }
       if (e.affectsConfiguration("workbench.colorTheme") || e.affectsConfiguration("editor.semanticTokenColorCustomizations") || e.affectsConfiguration("editor.tokenColorCustomizations")) void view?.refreshStyles();
       if (e.affectsConfiguration("agda-lsp.decorations")) decorations?.refreshVisible();
     }),

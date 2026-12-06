@@ -112,6 +112,17 @@ exports.run = async function () {
     await waitFor("the split clauses", () => goals.getText().includes("pred zero = ") && goals.getText().includes("pred (suc n) = "));
   });
 
+  require("node:fs").writeFileSync(path.join(workspace, "Printing.agda"), "module Printing where\n\ndata _≡_ {A : Set} (x : A) : A → Set where\n  refl : x ≡ x\n\npostulate\n  N : Set\n  n : N\n\np : n ≡ n\np = {! !}\n");
+  const { editor: printing } = await open("Printing.agda");
+  await check("toggling implicit arguments checks the document again with them shown", async () => {
+    const goalType = async () => (await api.goals(printing))?.goals?.[0]?.type;
+    await waitFor("the goal without implicit arguments", async () => (await goalType()) === "n ≡ n");
+    await vscode.commands.executeCommand("agda-lsp.toggleImplicit");
+    await waitFor("the goal with implicit arguments", async () => (await goalType()) === "_≡_ {N} n n");
+    await vscode.commands.executeCommand("agda-lsp.toggleImplicit");
+    await waitFor("the goal without them again", async () => (await goalType()) === "n ≡ n");
+  });
+
   const { document: outline } = await open("Outline.agda");
   await check("hover gives the type of a lambda-bound variable", async () => {
     const text = await waitFor("lambda hover", async () => {

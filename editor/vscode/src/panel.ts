@@ -20,10 +20,34 @@ export interface Goals {
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
 
+export type Printing = Record<string, boolean>;
+
+export const printingOptions = [
+  { name: "show-implicit", label: "Implicit arguments", byDefault: false },
+  { name: "show-irrelevant", label: "Irrelevant arguments", byDefault: false },
+  { name: "show-identity-substitutions", label: "All arguments of metavariables", byDefault: false },
+  { name: "print-pattern-synonyms", label: "Pattern synonyms, unexpanded", byDefault: true },
+  { name: "postfix-projections", label: "Projections after their argument", byDefault: true },
+];
+
+export interface PanelSettings {
+  rewrite: string;
+  computeMode: string;
+  printing: Printing;
+}
+
+export interface SettingSetters {
+  rewrite(value: string): Thenable<void>;
+  computeMode(value: string): Thenable<void>;
+  printing(option: string, on: boolean): Thenable<void>;
+}
+
 type Message =
   | { kind: "ready" }
   | { kind: "reveal"; id: number }
   | { kind: "rewrite"; value: string }
+  | { kind: "computeMode"; value: string }
+  | { kind: "printing"; option: string; value: boolean }
   | { kind: "open"; file: string; module: string; offset: number }
   | { kind: "describe"; id: number; module: string; offset: number }
   | { kind: "select"; range: Range }
@@ -59,8 +83,8 @@ export class GoalView implements vscode.WebviewViewProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly client: () => LanguageClient | undefined,
-    private readonly rewrite: () => string,
-    private readonly setRewrite: (value: string) => Thenable<void>,
+    private readonly settings: () => PanelSettings,
+    private readonly set: SettingSetters,
   ) {}
 
   get visible(): boolean {
@@ -101,13 +125,20 @@ export class GoalView implements vscode.WebviewViewProvider {
       switch (m.kind) {
         case "ready":
           void this.refreshStyles();
+          this.settingsChanged();
           void this.refresh();
           break;
         case "reveal":
           void this.reveal(m.id);
           break;
         case "rewrite":
-          void this.setRewrite(m.value).then(() => this.refresh());
+          void this.set.rewrite(m.value);
+          break;
+        case "computeMode":
+          void this.set.computeMode(m.value);
+          break;
+        case "printing":
+          void this.set.printing(m.option, m.value);
           break;
         case "open":
           void this.open(m.file, m.module, m.offset);
@@ -132,6 +163,12 @@ export class GoalView implements vscode.WebviewViewProvider {
     void this.view.webview.postMessage({ kind: "styles", styles: await agdaStyles() });
   }
 
+  settingsChanged(): void {
+    const settings = this.settings();
+    const printing = printingOptions.map((o) => ({ name: o.name, label: o.label, on: settings.printing[o.name] }));
+    void this.view?.webview.postMessage({ kind: "settings", settings: { ...settings, printing } });
+  }
+
   refreshSoon(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.refresh(), 100);
@@ -154,20 +191,20 @@ export class GoalView implements vscode.WebviewViewProvider {
     const file = vscode.workspace.asRelativePath(editor.document.uri);
     if ((this.lastShown as { uri?: string } | undefined)?.uri !== uri) {
       const pending: Goals = { goals: [], current: null, loaded: false, checking: true, pending: true };
-      this.lastShown = { kind: "goals", goals: pending, goal: null, rewrite: this.rewrite(), uri, file };
+      this.lastShown = { kind: "goals", goals: pending, goal: null, uri, file };
       void this.view.webview.postMessage(this.lastShown);
       void this.view.webview.postMessage({ kind: "progress", uri, lines: this.progress.get(uri)?.lines ?? [] });
     }
     if (!c?.isRunning()) return;
     const textDocument = { uri: c.code2ProtocolConverter.asUri(editor.document.uri) };
     const position = c.code2ProtocolConverter.asPosition(editor.selection.active);
-    const rewrite = this.rewrite();
+    const rewrite = this.settings().rewrite;
     try {
       const goals = await c.sendRequest<Goals>("agda/goals", { textDocument, position, rewrite });
       const goal = goals.current === null ? null : await c.sendRequest<unknown>("agda/goal", { textDocument, position, rewrite });
       if (generation !== this.generation) return;
       this.shown = { uri: editor.document.uri, goals };
-      this.lastShown = { kind: "goals", goals, goal, rewrite, uri: textDocument.uri, file };
+      this.lastShown = { kind: "goals", goals, goal, uri: textDocument.uri, file };
       void this.view.webview.postMessage(this.lastShown);
       void this.view.webview.postMessage({ kind: "progress", uri: textDocument.uri, lines: this.progress.get(textDocument.uri)?.lines ?? [] });
     } catch {

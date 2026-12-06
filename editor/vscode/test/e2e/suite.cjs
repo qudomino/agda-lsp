@@ -31,7 +31,7 @@ async function hoverMarkup(document, position) {
   return hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
 }
 
-const shownText = (markup) => markup.replace(/<br>/g, "\n").replace(/<[^>]+>/g, "").replace(/\\(.)/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const shownText = (markup) => markup.replace(/\[(.*?)\]\(command:\S* "Go to definition"\)/g, "$1").replace(/<br>/g, "\n").replace(/<[^>]+>/g, "").replace(/\\(.)/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 async function hoverText(document, position) {
   return shownText(await hoverMarkup(document, position));

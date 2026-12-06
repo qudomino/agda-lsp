@@ -71,12 +71,20 @@ import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, li
 import System.FilePath (takeExtension, takeFileName, (</>))
 import System.Timeout (timeout)
 
-data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String]}
+data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String], cfgPrinting :: M.Map String Bool}
 
 parseSettings :: Config -> J.Value -> Either T.Text Config
 parseSettings old =
   either (Left . T.pack) Right . J.parseEither \v -> flip (J.withObject "agda-lsp") v \o ->
-    Config <$> (fromMaybe (cfgDebounce old) <$> o J..:? "debounce") <*> (fromMaybe (cfgAgdaArgs old) <$> o J..:? "agdaArgs")
+    Config
+      <$> (fromMaybe (cfgDebounce old) <$> o J..:? "debounce")
+      <*> (fromMaybe (cfgAgdaArgs old) <$> o J..:? "agdaArgs")
+      <*> (fromMaybe (cfgPrinting old) <$> o J..:? "printing")
+
+-- | Agda's command-line arguments: the printing options as flags, then the
+--   arguments given, so that those and the file's own options take precedence.
+agdaArguments :: Config -> [String]
+agdaArguments c = [(if on then "--" else "--no-") <> name | (name, on) <- M.toList (cfgPrinting c)] <> cfgAgdaArgs c
 
 data Server = Server
   { srvSession :: Session
@@ -115,12 +123,12 @@ run = do
   srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
-      { defaultConfig = Config 300 []
+      { defaultConfig = Config 300 [] M.empty
       , configSection = "agda-lsp"
       , parseConfig = parseSettings
       , onConfigChange = \new -> do
-          old <- liftIO (atomically (swapTVar (srvArgs srv) (cfgAgdaArgs new)))
-          when (cfgAgdaArgs new /= old) do
+          old <- liftIO (atomically (swapTVar (srvArgs srv) (agdaArguments new)))
+          when (agdaArguments new /= old) do
             open <- liftIO (M.keys <$> readTVarIO (srvSnapshots srv))
             mapM_ (schedule srv True) open
             libraries <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
@@ -699,7 +707,7 @@ check srv nuri = do
     previous <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
     env <- getLspEnv
     let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
-    args <- cfgAgdaArgs <$> getConfig
+    args <- agdaArguments <$> getConfig
     result <- withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \update -> do
       let progress fields = runLspT env (sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/progress")) (J.object (["uri" .= uri, "version" .= version] <> fields)))
           report message = runLspT env (update (T.strip message)) >> progress ["message" .= message]
@@ -907,7 +915,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
     case (cached, if tokHere t then take 1 uses else [t]) of
       (Just ty, _) -> pure ty
       (Nothing, u : _) | not pending -> do
-        args <- cfgAgdaArgs <$> getConfig
+        args <- agdaArguments <$> getConfig
         let text = indexedText (snapText s)
             probe = T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text
         found <- liftIO . latest srv "probe" . synchronous . inDocument (srvSession srv) file . localStateCommandM $ do

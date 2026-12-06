@@ -740,6 +740,16 @@ tests root =
         liftIO do
           assertEqual "before" [] before
           assertBool (show after) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) after)
+    , testCase "the printing options are given to Agda and check the open documents again" $ session root do
+        liftIO (TIO.writeFile (root </> "Printing.agda") "module Printing where\n\ndata _≡_ {A : Set} (x : A) : A → Set where\n  refl : x ≡ x\n\npostulate\n  N : Set\n  n : N\n\np : n ≡ n\np = ?\n")
+        (doc, _) <- openChecked "Printing.agda"
+        hidden <- goals doc (Position 0 0)
+        sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["printing" .= J.object ["show-implicit" .= True]]]))
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        shown <- goals doc (Position 0 0)
+        liftIO do
+          assertEqual "by default" ["n ≡ n"] (hidden ^.. key "goals" . values . key "type" . _String)
+          assertEqual "with show-implicit" ["_≡_ {N} n n"] (shown ^.. key "goals" . values . key "type" . _String)
     , testCase "after a module is saved, its importers load its new interface instead of checking it" $ session root do
         stamp <- liftIO getCurrentTime
         let depText v = "module SavedDep where\n\n-- " <> T.pack (show stamp) <> "\n\ndata D : Set where\n  " <> v <> " : D\n"

@@ -310,7 +310,8 @@ async function start(): Promise<void> {
   client = new LanguageClient("agda-lsp", "Agda", serverOptions(current), clientOptions);
   try {
     await client.start();
-    client.onNotification("agda/checked", (p: { uri: string }) => {
+    client.onNotification("agda/checked", (p: { uri: string; version: number }) => {
+      for (const waiter of [...checkWaiters]) waiter(vscode.Uri.parse(p.uri).toString(), p.version);
       view?.checked(p.uri);
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
       decorations?.refreshVisible();
@@ -394,38 +395,51 @@ async function run(command: string, args: Args = {}): Promise<void> {
   if (edit) void moveToNewHole(editor, edit, result?.edited === true);
 }
 
+const checkWaiters = new Set<(uri: string, version: number) => void>();
+
+function checkOf(document: vscode.TextDocument, version: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const uri = document.uri.toString();
+    const finish = (checked: boolean) => {
+      checkWaiters.delete(waiter);
+      closed.dispose();
+      resolve(checked);
+    };
+    const waiter = (checkedUri: string, checkedVersion: number) => {
+      if (checkedUri === uri && checkedVersion >= version) finish(true);
+    };
+    const closed = vscode.workspace.onDidCloseTextDocument((d) => {
+      if (d === document) finish(false);
+    });
+    checkWaiters.add(waiter);
+  });
+}
+
 interface TrackedEdit {
   region(): Region | undefined;
-  edited: Promise<void>;
   dispose(): void;
 }
 
 function trackEdit(document: vscode.TextDocument): TrackedEdit {
   let region: Region | undefined;
-  let seen = (): void => undefined;
-  const edited = new Promise<void>((resolve) => (seen = resolve));
   const listener = vscode.workspace.onDidChangeTextDocument((e) => {
     if (e.document !== document || e.contentChanges.length === 0) return;
     region = region ? followRegion(region, e.contentChanges) : editedRegion(e.contentChanges);
-    seen();
   });
-  return { region: () => region, edited, dispose: () => listener.dispose() };
+  return { region: () => region, dispose: () => listener.dispose() };
 }
 
 async function moveToNewHole(editor: vscode.TextEditor, edit: TrackedEdit, edited: boolean): Promise<void> {
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
     if (!edited) return;
-    await Promise.race([edit.edited, sleep(2000)]);
-    const deadline = Date.now() + 60000;
-    while (Date.now() < deadline) {
-      await sleep(250);
+    const document = editor.document;
+    for (;;) {
+      if (!(await checkOf(document, document.version))) return;
       const region = edit.region();
       const c = client;
       if (!region || !c || vscode.window.activeTextEditor !== editor) return;
       const g = await goals(editor);
-      if (!g || g.checking || g.pending || !g.loaded) continue;
-      const document = editor.document;
+      if (!g || !g.loaded) return;
       const holes = g.goals.map((goal) => {
         const range = c.protocol2CodeConverter.asRange(goal.range);
         return { offset: document.offsetAt(range.start), text: document.getText(range) };

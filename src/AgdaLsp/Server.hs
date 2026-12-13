@@ -739,12 +739,12 @@ check srv nuri = do
             modifyTVar' (srvProbes srv) (M.filterWithKey \(u, v, _) _ -> u /= nuri || v >= version)
           pure newer
         unless superseded $ publish uri (Just version) (map (diagnostic snap) (snapDiagnostics snap))
-        sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "loaded" .= snapLoaded snap])
+        sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= uri, "version" .= version, "loaded" .= snapLoaded snap])
         refreshTokens
         let ti = snapText snap
             questionMarks = [Edit (goalFrom g) (goalTo g) "{! !}" | g <- snapGoals snap, sliceOffsets ti (goalFrom g) (goalTo g) == "?"]
         current <- fmap virtualFileVersion <$> getVirtualFile nuri
-        unless (null questionMarks || current /= Just version) (applyEdits uri version ti "Goals" questionMarks)
+        unless (null questionMarks || current /= Just version) (applyEdits uri version ti "Goals" questionMarks (const (pure ())))
   where
     internalError e =
       Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
@@ -1382,8 +1382,11 @@ runCommand srv uri pos r = do
                           sent n = M.lookup n solved <|> if Just n == (goalId <$> goal) then Just input else Nothing
                           clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
                           edits = editsOf ti goalOffsets clauseOf sent responses
-                      unless (null edits) (applyEdits uri (snapVersion s) ti (csTitle spec) edits)
-                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= not (null edits)] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
+                      applied <- if null edits then pure False else do
+                        answer <- liftIO newEmptyMVar
+                        applyEdits uri (snapVersion s) ti (csTitle spec) edits (liftIO . putMVar answer)
+                        liftIO (takeMVar answer)
+                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
       g : _ -> Just g
@@ -1395,13 +1398,13 @@ runCommand srv uri pos r = do
     failure :: T.Text -> Lsp J.Value
     failure msg = display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg])
 
-applyEdits :: Uri -> Int32 -> TextIndex -> T.Text -> [Edit] -> Lsp ()
-applyEdits uri version ti label edits =
+applyEdits :: Uri -> Int32 -> TextIndex -> T.Text -> [Edit] -> (Bool -> Lsp ()) -> Lsp ()
+applyEdits uri version ti label edits done =
   void $
     sendRequest
       SMethod_WorkspaceApplyEdit
       (ApplyWorkspaceEditParams (Just label) (WorkspaceEdit Nothing (Just [InL document]) Nothing))
-      (const (pure ()))
+      (done . either (const False) (^. L.applied))
   where
     document =
       TextDocumentEdit

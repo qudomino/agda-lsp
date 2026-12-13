@@ -112,6 +112,21 @@ exports.run = async function () {
     await waitFor("the split clauses", () => goals.getText().includes("pred zero = ") && goals.getText().includes("pred (suc n) = "));
   });
 
+  require("node:fs").writeFileSync(path.join(workspace, "Refine.agda"), "module Refine where\n\nopen import Nat\n\nf : ℕ → ℕ\nf n = {! suc !}\n");
+  const { document: refine, editor: refining } = await open("Refine.agda");
+  await check("refine moves the cursor into the new hole once the result is checked", async () => {
+    await waitFor("the goal", async () => (await api.goals(refining))?.goals?.length === 1);
+    const at = positionOf(refine, "{! suc !}", 3);
+    refining.selection = new vscode.Selection(at, at);
+    await vscode.commands.executeCommand("agda-lsp.refine");
+    await waitFor("the refined term", () => refine.getText().includes("f n = suc {! !}"));
+    await waitFor("the cursor in the new hole", () => {
+      const hole = refine.getText().indexOf("{! !}");
+      const cursor = refine.offsetAt(refining.selection.active);
+      return hole >= 0 && cursor > hole && cursor < hole + 5;
+    });
+  });
+
   require("node:fs").writeFileSync(path.join(workspace, "Printing.agda"), "module Printing where\n\ndata _≡_ {A : Set} (x : A) : A → Set where\n  refl : x ≡ x\n\npostulate\n  N : Set\n  n : N\n\np : n ≡ n\np = {! !}\n");
   const { editor: printing } = await open("Printing.agda");
   await check("toggling implicit arguments checks the document again with them shown", async () => {

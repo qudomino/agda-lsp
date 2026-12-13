@@ -747,6 +747,9 @@ nameKindText = \case
   PrimName -> "primitive"
   OtherDefName -> "definition"
 
+data Place = AtTop | Under A.QName | InModule A.ModuleName
+  deriving stock (Eq, Ord)
+
 documentSymbols :: FilePath -> TextIndex -> A.ModuleName -> [(A.QName, Definition)] -> TCM [Symbol]
 documentSymbols file ti top defs = do
   own <- fmap catMaybes . forM defs $ \(q, d) -> case offsetsIn file (A.nameBindingSite (A.qnameName q)) of
@@ -755,39 +758,45 @@ documentSymbols file ti top defs = do
           ty <- (T.pack . render <$> prettyTCM (defType d)) `catchError` \_ -> pure ""
           pure (Just (q, d, Symbol (T.pack (prettyShow (A.qnameName q))) (kindOf (theDef d)) ty from to []))
     _ -> pure Nothing
-  let byName = M.fromList [(q, s) | (q, _, s) <- own]
+  let defined = Set.fromList [q | (q, _, _) <- own]
+      whereOwners = M.fromList [(m, f) | (f, d) <- defs, Function {funClauses = cls} <- [theDef d], cl <- cls, Just m <- [clauseWhereModule cl]]
+      typeModules = M.fromList [(A.qnameToMName q, q) | (q, d, _) <- own, isType (theDef d)]
+      isType = \case
+        Datatype {} -> True
+        Record {} -> True
+        _ -> False
       parentOf d = case theDef d of
         Constructor {conData = p} -> Just p
         Function {funProjection = Right pr} | isJust (projProper pr) -> Just (unArg (projFromType pr))
         _ -> Nothing
-      children = M.fromListWith (flip (<>)) [(p, [s]) | (_, d, s) <- own, Just p <- [parentOf d], M.member p byName]
-      nested q s = s {symChildren = sortOn' (M.findWithDefault [] q children)}
-      topParts = A.mnameToList top
-      pathOf q = map (T.pack . prettyShow) (drop (length topParts) (A.mnameToList (A.qnameModule q)))
-      placed = [(pathOf q, nested q s) | (q, d, s) <- own, maybe True (not . (`M.member` byName)) (parentOf d)]
-  pure (level [] placed)
+      enclosing m = A.mnameFromList (init (A.mnameToList m))
+      placeOfModule m
+        | m == top || null (A.mnameToList m) = AtTop
+        | Just f <- M.lookup m whereOwners, Set.member f defined = Under f
+        | Just q <- M.lookup m typeModules = Under q
+        | A.isNoName (last (A.mnameToList m)) = placeOfModule (enclosing m)
+        | otherwise = InModule m
+      placeOf q d = case parentOf d of
+        Just p | Set.member p defined -> Under p
+        _ -> placeOfModule (A.qnameModule q)
+      placed = M.fromListWith (flip (<>)) [(placeOf q d, [(q, s)]) | (q, d, s) <- own]
+      modules = closure Set.empty [m | InModule m <- M.keys placed]
+      closure seen = \case
+        [] -> seen
+        m : rest
+          | Set.member m seen -> closure seen rest
+          | InModule outer <- placeOfModule (enclosing m) -> closure (Set.insert m seen) (outer : rest)
+          | otherwise -> closure (Set.insert m seen) rest
+      modulesAt = M.fromListWith (flip (<>)) [(placeOfModule (enclosing m), [m]) | m <- Set.toList modules]
+      symbolsAt p =
+        sortOn'
+          ( [s {symChildren = symbolsAt (Under q)} | (q, s) <- M.findWithDefault [] p placed]
+              <> [ Symbol (T.pack (prettyShow (last (A.mnameToList m)))) "module" "" (minimum (map symFrom kids)) (maximum (map symTo kids)) kids
+                 | m <- M.findWithDefault [] p modulesAt
+                 , let kids = symbolsAt (InModule m)
+                 , not (null kids)
+                 ]
+          )
+  pure (symbolsAt AtTop)
   where
     sortOn' = M.elems . M.fromList . map (\s -> ((symFrom s, symName s), s))
-    level prefix items =
-      let here = sortOn' [s | (path, s) <- items, path == prefix]
-          deeper = M.fromListWith (flip (<>)) [(c, [(path, s)]) | (path, s) <- items, Just (c : _) <- [stripPrefix' prefix path]]
-          (anonymous, named) = M.partitionWithKey (\c _ -> c == "_") deeper
-          inside c = level (prefix <> [c]) (M.findWithDefault [] c deeper)
-          withMembers = [s {symChildren = sortOn' (symChildren s <> (if symKind s `elem` ["record", "data"] && M.member (symName s) named then inside (symName s) else []))} | s <- here]
-          modules =
-            [ Symbol c "module" "" (minimum (map symFrom kids)) (maximum (map symTo kids)) kids
-            | c <- M.keys named
-            , c `notElem` [symName s | s <- here, symKind s `elem` ["record", "data"]]
-            , let kids = inside c
-            , not (null kids)
-            ]
-          wheres = if M.null anonymous then [] else inside "_"
-       in sortOn' (attach wheres (withMembers <> modules))
-    attach [] owners = owners
-    attach (w : ws) owners =
-      case [o | o <- owners, symFrom o < symFrom w] of
-        [] -> attach ws (owners <> [w])
-        before ->
-          let owner = last (sortOn' before)
-           in attach ws [if symFrom o == symFrom owner && symName o == symName owner then o {symChildren = sortOn' (symChildren o <> [w])} else o | o <- owners]
-    stripPrefix' pre xs = if take (length pre) xs == pre then Just (drop (length pre) xs) else Nothing

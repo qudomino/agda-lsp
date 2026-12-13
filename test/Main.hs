@@ -289,6 +289,14 @@ tests root =
               Right ss -> [(s ^. L.name, maybe [] (map (^. L.name)) (s ^. L.children)) | s <- ss]
               Left _ -> []
         liftIO $ assertEqual "outline" [("f", ["h"])] names
+    , testCase "the outline puts the definitions of an anonymous module at its own level" $ session root do
+        liftIO (TIO.writeFile (root </> "Anonymous.agda") "module Anonymous where\n\nopen import Nat\n\nf : ℕ\nf = zero\n  where\n    h : ℕ\n    h = zero\n\nmodule _ (A : Set) where\n  g : A → A\n  g x = x\n")
+        (doc, _) <- openChecked "Anonymous.agda"
+        syms <- getDocumentSymbols doc
+        let names = case syms of
+              Right ss -> [(s ^. L.name, maybe [] (map (^. L.name)) (s ^. L.children)) | s <- ss]
+              Left _ -> []
+        liftIO $ assertEqual "outline" [("f", ["h"]), ("g", [])] names
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

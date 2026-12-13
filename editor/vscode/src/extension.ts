@@ -311,7 +311,9 @@ async function start(): Promise<void> {
   try {
     await client.start();
     client.onNotification("agda/checked", (p: { uri: string; version: number }) => {
-      for (const waiter of [...checkWaiters]) waiter(vscode.Uri.parse(p.uri).toString(), p.version);
+      const uri = vscode.Uri.parse(p.uri).toString();
+      lastChecked.set(uri, Math.max(p.version, lastChecked.get(uri) ?? p.version));
+      for (const waiter of [...checkWaiters]) waiter(uri, p.version);
       view?.checked(p.uri);
       if (vscode.window.activeTextEditor?.document.uri.toString() === vscode.Uri.parse(p.uri).toString()) view?.refreshSoon();
       decorations?.refreshVisible();
@@ -396,10 +398,15 @@ async function run(command: string, args: Args = {}): Promise<void> {
 }
 
 const checkWaiters = new Set<(uri: string, version: number) => void>();
+const lastChecked = new Map<string, number>();
 
 function checkOf(document: vscode.TextDocument, version: number): Promise<boolean> {
   return new Promise((resolve) => {
     const uri = document.uri.toString();
+    if ((lastChecked.get(uri) ?? -1) >= version) {
+      resolve(true);
+      return;
+    }
     const finish = (checked: boolean) => {
       checkWaiters.delete(waiter);
       closed.dispose();

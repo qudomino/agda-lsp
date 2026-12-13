@@ -60,7 +60,8 @@ import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
-import Agda.Syntax.Internal (Clause (..), DBPatVar (..), DeBruijnPattern, Dom, PatOrigin (..), Pattern' (..), PatternInfo (..), Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
+import Agda.Syntax.Internal (Abs, Clause (..), DBPatVar (..), DeBruijnPattern, Dom, PatOrigin (..), Pattern' (..), PatternInfo (..), Tele (..), Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
+import Agda.TypeChecking.Substitute.Class (Subst)
 import Agda.Syntax.Concrete.Name qualified as CN
 import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
 import Agda.Utils.Null (empty)
@@ -297,11 +298,11 @@ takeSnapshot index file version text result printed = do
             Just (sliceOffsets ti (tokFrom t) (tokTo t))
       renamed <- renamedNames record inside [(d, written) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found), Just written <- [writtenAt d]]
       syms <- documentSymbols file ti (iModuleName iface) own
-      checked <- HMap.toList . (^. sigDefinitions) <$> getSignature
+      signature <- getSignature
+      let checked = HMap.toList (signature ^. sigDefinitions)
       cls <- clauseVariables record file checked
-      params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
-      binders <- typeBinders record file checked
-      pure (found <> renamed, syms, (cls, binders <> params))
+      binders <- typeBinders record file checked (M.elems (signature ^. sigSections))
+      pure (found <> renamed, syms, (cls, binders))
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
       ctx <- goalContext record file ii
@@ -395,38 +396,28 @@ writtenVariables = concatMap (variables . namedArg)
       DefP _ _ ps -> writtenVariables ps
       _ -> []
 
-typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, T.Text)]
-typeBinders record file defs = concat <$> forM defs \(_, d) -> inTopContext (binders (defType d)) `catchError` \_ -> pure []
+typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> [Section] -> TCM [(Int, T.Text)]
+typeBinders record file defs sections = do
+  inSections <- forM sections \sec -> inTopContext (telescopeBound (_secTelescope sec)) `catchError` \_ -> pure []
+  inTypes <- forM defs \(_, d) -> inTopContext (typeBound (defType d)) `catchError` \_ -> pure []
+  pure (concat (inSections <> inTypes))
   where
-    binders :: Type -> TCM [(Int, T.Text)]
-    binders t = case unEl t of
-      Pi dom b -> do
-        here <- case domName dom >>= offsetsIn file . P.getRange of
-          Just (from, _) -> (\ty -> [(from, ty)]) <$> (record =<< prettyTCM (unDom dom))
-          Nothing -> pure []
-        inner <- binders (unDom dom)
-        rest <- underAbstraction dom b binders
-        pure (here <> inner <> rest)
+    typeBound :: Type -> TCM [(Int, T.Text)]
+    typeBound t = case unEl t of
+      Pi dom b -> bound dom b typeBound
       _ -> pure []
-
--- | The types of module parameters by their binding sites: the bound
---   variables between a module's name and the @where@ ending its header.
-moduleParameters :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.ModuleName, Section)] -> TCM [(Int, T.Text)]
-moduleParameters record file ti tokens sections =
-  fmap concat . forM sections $ \(m, sec) -> case A.mnameToList m of
-    [] -> pure []
-    names -> case offsetsIn file (A.nameBindingSite (last names)) of
-      Nothing -> pure []
-      Just (_, nameEnd) -> do
-        vars <- telescopeVariables record (telToList (_secTelescope sec)) `catchError` \_ -> pure []
-        let after = IM.elems (snd (IM.split (nameEnd - 1) tokens))
-            header = takeWhile (\t -> not (tokAspect t == Just Asp.Keyword && sliceOffsets ti (tokFrom t) (tokTo t) == "where")) after
-        pure [(tokFrom t, ty) | t <- header, tokHere t, isBound t, Just ty <- [lookup (sliceOffsets ti (tokFrom t) (tokTo t)) (reverse vars)]]
-
-isBound :: Token -> Bool
-isBound t = case tokAspect t of
-  Just (Asp.Name (Just Asp.Bound) _) -> True
-  _ -> False
+    telescopeBound :: Telescope -> TCM [(Int, T.Text)]
+    telescopeBound = \case
+      EmptyTel -> pure []
+      ExtendTel dom tel -> bound dom tel telescopeBound
+    bound :: Subst a => Dom Type -> Abs a -> (a -> TCM [(Int, T.Text)]) -> TCM [(Int, T.Text)]
+    bound dom rest continue = do
+      here <- case domName dom >>= offsetsIn file . P.getRange of
+        Just (from, _) -> (\ty -> [(from, ty)]) <$> (record =<< prettyTCM (unDom dom))
+        Nothing -> pure []
+      inner <- typeBound (unDom dom)
+      later <- underAbstraction dom rest continue
+      pure (here <> inner <> later)
 
 telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
 telescopeVariables record = \case

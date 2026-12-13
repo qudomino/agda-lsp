@@ -860,6 +860,14 @@ tests root =
         liftIO do
           assertBool (show pattern') ("x : ℕ" `T.isInfixOf` pattern')
           assertBool (show use) ("x : ℕ" `T.isInfixOf` use)
+    , testCase "hover gives a module parameter its own type, after a module application" $ session root do
+        liftIO (TIO.writeFile (root </> "Sections.agda") "module Sections where\n\nopen import Nat\n\nmodule P (A : Set) where\n  postulate a : A\n\nmodule Q (B : Set) = P B\n\ndata D (B : ℕ) : Set where\n  d : D B\n")
+        (doc, _) <- openChecked "Sections.agda"
+        inQ <- hoverText <$> getHover doc (Position 7 10)
+        inD <- hoverText <$> getHover doc (Position 9 8)
+        liftIO do
+          assertBool (show inQ) ("B : Set" `T.isInfixOf` inQ)
+          assertBool (show inD) ("B : ℕ" `T.isInfixOf` inD)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

@@ -37,7 +37,7 @@ import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, wait
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, toException, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, try)
 import Data.Bifunctor (bimap)
 import Data.Either (lefts)
 import Data.Functor ((<&>))
@@ -1504,13 +1504,14 @@ goalDetails srv uri pos rw = do
       | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
           adjust <- stateMove srv (toNormalizedUri uri) file
-          outcome <- liftIO . fmap (fromMaybe (Left (toException AsyncCancelled))) . latest srv "goal" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+          outcome <- liftIO . latest srv "goal" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
             _ <- takeResponses (srvSession srv)
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)
             _ <- runInteractionCommand file (Cmd_goal_type_context rw ii range "")
             encodeDisplayed (srvSites srv) adjust =<< takeResponses (srvSession srv)
           pure case outcome of
-            Left (e :: SomeException) -> J.object ["goal" .= goalId g, "error" .= displayException e]
-            Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded, "rewrite" .= show rw]
+            Nothing -> J.object ["goal" .= goalId g, "pending" .= True]
+            Just (Left (e :: SomeException)) -> J.object ["goal" .= goalId g, "error" .= displayException e]
+            Just (Right encoded) -> J.object ["goal" .= goalId g, "responses" .= encoded, "rewrite" .= show rw]
     _ -> pure J.Null

@@ -60,6 +60,7 @@ interface Goals {
 interface GoalDetails {
   goal: number;
   responses?: AgdaResponse[];
+  pending?: boolean;
   error?: string;
   rewrite?: string;
 }
@@ -365,7 +366,7 @@ function withoutGoalLabel(response: AgdaResponse): AgdaResponse {
 function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<State["view"]>; display?: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
   const { goals, goal } = view;
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
-  if (goals.pending) return <p class="empty">Waiting for Agda…</p>;
+  if (goals.pending || goal?.pending) return <p class="empty">Waiting for Agda…</p>;
   if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
   const asked = goalDisplay(display);
   const shown = asked && asked.goal === goal.goal ? asked : goal;

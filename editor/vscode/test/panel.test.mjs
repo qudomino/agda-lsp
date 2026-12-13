@@ -59,6 +59,9 @@ const twoGoals = (current, diagnostics = []) => ({
   goal: current === null ? null : { goal: current, rewrite: "Simplified", responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" automatic")] } }] },
   goals: { goals: [{ id: 0, range: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } }, type: "A" }, { id: 1, range: { start: { line: 4, character: 0 }, end: { line: 4, character: 5 } }, type: "B", segments: [seg("B", { type: "type" })] }], current, loaded: true, checking: false, diagnostics },
 });
+post({ ...twoGoals(0), goal: { goal: 0, pending: true } });
+await new Promise((r) => setTimeout(r, 200));
+assert.ok(body.textContent.includes("Waiting for Agda") && !body.textContent.includes("pending"), "a goal whose answer was cancelled waits for Agda");
 const warning = { severity: "SevWarning", message: "Unknown warning flag.", range: null };
 post(twoGoals(0, [warning, warning]));
 await new Promise((r) => setTimeout(r, 200));

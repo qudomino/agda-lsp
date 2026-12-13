@@ -15,7 +15,7 @@ import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Aspect qualified as Asp
-import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), getInteractionPoints, lookupInteractionPoint)
+import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), TCErr (TypeError), getInteractionPoints, lookupInteractionPoint, putTC)
 import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
@@ -918,23 +918,24 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
         | not pending -> do
         args <- agdaArguments <$> getConfig
         let text = indexedText (snapText s)
-            probe = T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text
         found <- liftIO . latest srv "probe" . synchronous . inDocument (srvSession srv) file . localStateCommandM $ do
-          r <- loadText args file probe
+          r <- loadText args file (T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text)
+          let typeAt = lift do
+                ips <- getInteractionPoints
+                hits <- fmap concat . forM ips $ \ii -> do
+                  ip <- lookupInteractionPoint ii
+                  pure [ii | Just (from, _) <- [offsetsIn file (ipRange ip)], from == tokFrom u]
+                case hits of
+                  ii : _ -> do
+                    ctx <- goalContext plainly file ii
+                    pure case [ty | (_, ty, Just at) <- ctx, at == dsPos site] of
+                      ty : _ -> Just ty
+                      [] -> lookup name (reverse [(x, ty) | (x, ty, _) <- ctx])
+                  [] -> pure Nothing
           case r of
+            Right _ -> typeAt
+            Left (TypeError _ atError _) -> lift (putTC atError) >> typeAt
             Left _ -> pure Nothing
-            Right _ -> lift do
-              ips <- getInteractionPoints
-              hits <- fmap concat . forM ips $ \ii -> do
-                ip <- lookupInteractionPoint ii
-                pure [ii | Just (from, _) <- [offsetsIn file (ipRange ip)], from == tokFrom u]
-              case hits of
-                ii : _ -> do
-                  ctx <- goalContext plainly file ii
-                  pure case [ty | (_, ty, Just at) <- ctx, at == dsPos site] of
-                    ty : _ -> Just ty
-                    [] -> lookup name (reverse [(x, ty) | (x, ty, _) <- ctx])
-                [] -> pure Nothing
         case found of
           Nothing -> pure Nothing
           Just outcome -> do

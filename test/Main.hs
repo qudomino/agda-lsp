@@ -825,6 +825,19 @@ tests root =
         _ <- getHover doc (Position 6 10)
         h <- getHover doc (Position 7 9)
         liftIO $ assertBool (show (hoverText h)) ("g : ℕ → ℕ" `T.isInfixOf` hoverText h)
+    , testCase "a hover's type probe reads the type when a later part of the probe fails" $ session root do
+        liftIO . TIO.writeFile (root </> "RewriteProbe.agda") . T.unlines $
+          [ "module RewriteProbe where"
+          , ""
+          , "open import Nat"
+          , "open import Agda.Builtin.Equality"
+          , ""
+          , "sym : (a b : ℕ) → a ≡ b → b ≡ a"
+          , "sym a b e rewrite e = refl"
+          ]
+        (doc, _) <- openChecked "RewriteProbe.agda"
+        h <- getHover doc (Position 5 18)
+        liftIO $ assertBool (show (hoverText h)) ("a : ℕ" `T.isInfixOf` hoverText h)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

@@ -907,14 +907,15 @@ inBackground act = do
 probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe T.Text)
 probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
   (Just file, Just site) -> do
-    let key = (toNormalizedUri uri, snapVersion s, dsPos site)
-        name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
+    let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
         uses = [u | u <- IM.elems (snapTokens s), tokDef u == Just site, not (tokHere u)]
-    cached <- liftIO (M.lookup key <$> readTVarIO (srvProbes srv))
+        key u = (toNormalizedUri uri, snapVersion s, tokFrom u)
+    probes <- liftIO (readTVarIO (srvProbes srv))
     pending <- liftIO (M.member (toNormalizedUri uri) <$> readTVarIO (srvChecks srv))
-    case (cached, if tokHere t then take 1 uses else [t]) of
-      (Just ty, _) -> pure ty
-      (Nothing, u : _) | not pending -> do
+    case if tokHere t then take 1 uses else [t] of
+      u : _
+        | Just ty <- M.lookup (key u) probes -> pure ty
+        | not pending -> do
         args <- agdaArguments <$> getConfig
         let text = indexedText (snapText s)
             probe = T.take (tokFrom u - 1) text <> "{! " <> name <> " !}" <> T.drop (tokTo u - 1) text
@@ -938,7 +939,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
           Nothing -> pure Nothing
           Just outcome -> do
             let ty = either (\(_ :: SomeException) -> Nothing) id outcome
-            liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert key ty)))
+            liftIO (atomically (modifyTVar' (srvProbes srv) (M.insert (key u) ty)))
             pure ty
       _ -> pure Nothing
   _ -> pure Nothing

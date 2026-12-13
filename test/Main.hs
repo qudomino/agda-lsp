@@ -810,6 +810,21 @@ tests root =
           assertBool (show xs) ("xs : Vec A n" `T.isInfixOf` xs)
           assertBool (show u) ("u : ℕ" `T.isInfixOf` u)
           assertBool (show v) ("v : Pair ℕ ℕ" `T.isInfixOf` v)
+    , testCase "a hover's type probe of one use of a variable does not decide the others" $ session root do
+        liftIO . TIO.writeFile (root </> "LetProbe.agda") . T.unlines $
+          [ "module LetProbe where"
+          , ""
+          , "open import Nat"
+          , ""
+          , "f : ℕ → ℕ"
+          , "f n = let g : ℕ → ℕ"
+          , "          g x = x"
+          , "      in g n"
+          ]
+        (doc, _) <- openChecked "LetProbe.agda"
+        _ <- getHover doc (Position 6 10)
+        h <- getHover doc (Position 7 9)
+        liftIO $ assertBool (show (hoverText h)) ("g : ℕ → ℕ" `T.isInfixOf` hoverText h)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

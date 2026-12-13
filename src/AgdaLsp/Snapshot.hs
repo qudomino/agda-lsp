@@ -281,7 +281,7 @@ takeSnapshot index file version text result printed = do
         ti = indexText text
         inside = iInsideScope iface
         tokens = highlighting modules (iHighlighting iface)
-        own = HMap.toList (iSignature iface ^. sigDefinitions)
+        own = [(q, d) | (q, d) <- HMap.toList (iSignature iface ^. sigDefinitions), not (defCopy d)]
         wanted = Set.fromList [d | t <- IM.elems tokens, Just d <- [tokDef t]]
     recorded <- liftIO (newIORef M.empty)
     let record doc = do
@@ -295,7 +295,7 @@ takeSnapshot index file version text result printed = do
       renamed <- renamedNames record inside (Set.filter (not . (`M.member` found)) wanted)
       syms <- documentSymbols file ti (iModuleName iface) own
       signature <- getSignature
-      let checked = HMap.toList (signature ^. sigDefinitions)
+      let checked = [(q, d) | (q, d) <- HMap.toList (signature ^. sigDefinitions), not (defCopy d)]
       cls <- clauseVariables record file checked
       binders <- typeBinders record file checked (M.elems (signature ^. sigSections))
       pure (found <> renamed, syms, (cls, binders))

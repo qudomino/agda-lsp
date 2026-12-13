@@ -268,6 +268,19 @@ tests root =
         liftIO do
           assertBool (show (hoverText n)) ("Nat.ℕ : Set" `T.isInfixOf` hoverText n)
           assertBool (show (hoverText plus)) ("Nat._+_ : N → N → N" `T.isInfixOf` hoverText plus)
+    , testCase "hover and the outline show a definition, not its copies made by applying its module" $ session root do
+        liftIO (TIO.writeFile (root </> "Copies.agda") "module Copies where\n\nopen import Nat\n\nmodule N (A : Set) where\n  f : A → A\n  f x = x\n\nmodule M = N ℕ\n\ng : ℕ\ng = M.f zero\n")
+        (doc, _) <- openChecked "Copies.agda"
+        h <- hoverText <$> getHover doc (Position 5 2)
+        x <- hoverText <$> getHover doc (Position 6 4)
+        syms <- getDocumentSymbols doc
+        let names = case syms of
+              Right ss -> [(s ^. L.name, maybe [] (map (^. L.name)) (s ^. L.children)) | s <- ss]
+              Left _ -> []
+        liftIO do
+          assertBool (show h) ("Copies.N.f : (A : Set) → A → A" `T.isInfixOf` h)
+          assertBool (show x) ("x : A" `T.isInfixOf` x)
+          assertEqual "outline" [("N", ["f"]), ("g", [])] names
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

@@ -45,7 +45,8 @@ loadedSites (SiteIndex ref) = do
             M.fromList
               [ (site, q)
               | mi <- M.elems visited
-              , q <- HMap.keys (iSignature (miInterface mi) ^. sigDefinitions)
+              , (q, d) <- HMap.toList (iSignature (miInterface mi) ^. sigDefinitions)
+              , not (defCopy d)
               , Just site <- [siteOf q]
               ]
       liftIO (writeIORef ref (Just (key, sites)))
@@ -58,7 +59,7 @@ definitionsAt index wanted = do
   loaded <- loadedSites index
   current <- useTC (stSignature . sigDefinitions)
   imported <- useTC (stImports . sigDefinitions)
-  let own = [(s, q, d) | (q, d) <- HMap.toList current, Just s <- [siteOf q], S.member s wanted]
+  let own = [(s, q, d) | (q, d) <- HMap.toList current, not (defCopy d), Just s <- [siteOf q], S.member s wanted]
       others = [(s, q, d) | s <- S.toList wanted, Just q <- [M.lookup s loaded], Just d <- [HMap.lookup q imported <|> HMap.lookup q current]]
   pure (M.elems (M.fromList [(s, (s, q, d)) | (s, q, d) <- others <> own]))
   where

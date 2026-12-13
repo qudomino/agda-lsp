@@ -201,7 +201,8 @@ function reduce(state: State, action: Action): State {
     }
     case "checked": {
       const shown = state.display;
-      const stale = shown?.uri === action.uri && shown.display.kind === "Responses" && shown.display.responses.length > 0 && shown.display.responses.every(isGoalList);
+      const goalList = shown?.display.kind === "Responses" && shown.display.responses.length > 0 && shown.display.responses.every(isGoalList);
+      const stale = shown?.uri === action.uri && (goalList || goalDisplay(shown.display) !== undefined);
       return stale ? { ...state, display: undefined } : state;
     }
     case "progress":

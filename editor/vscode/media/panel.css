@@ -14,7 +14,7 @@ header .settings-toggle:hover, header .settings-toggle.open { color: var(--vscod
 .settings p { margin: 4px 0 0; font-size: 0.9em; }
 h3, .heading { font-family: var(--vscode-font-family); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; font-weight: 600; }
 select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); }
-.tag { flex: none; display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 0.8em; line-height: 1.5; font-weight: normal; letter-spacing: normal; text-transform: none; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-panel-border); white-space: nowrap; vertical-align: 1px; }
+.tag { flex: none; display: inline-block; font-size: 0.9em; font-weight: normal; letter-spacing: normal; text-transform: none; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .tag.error { color: var(--vscode-errorForeground); }
 .empty, .dim { color: var(--vscode-descriptionForeground); }
 ul { list-style: none; padding: 0; margin: 0; }
@@ -44,4 +44,4 @@ button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 h3 .close { float: right; background: none; color: var(--vscode-descriptionForeground); padding: 0 4px; font-size: 1.2em; line-height: 1; }
 h3 .close:hover { color: var(--vscode-foreground); }
 h3 .hole { text-transform: none; }
-h3 .mode { margin-left: 4px; }
+h3 .mode { margin-left: 2px; }

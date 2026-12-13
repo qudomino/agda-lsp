@@ -16,12 +16,14 @@ import Agda.Syntax.Parser.Tokens qualified as AT
 import Agda.Interaction.JSON (encodeTCM)
 import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
+import Agda.Interaction.Response qualified as Response
 import Agda.Syntax.Common (InteractionId (..))
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), TCErr (TypeError), getInteractionPoints, lookupInteractionPoint, putTC)
 import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
+import AgdaLsp.CaseSplit (rewriteClauses, rewriteEquations)
 import AgdaLsp.Render (Block (..), Segment, blockDocs, displayDoc, fileModules, goalDocs, moveSegment, nameAt, nameSegments, plainSegment, segmentsOf, siteKinds, tableSegment)
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
@@ -1414,11 +1416,18 @@ runCommand srv uri pos r = do
                         ip <- lookupInteractionPoint (InteractionId (goalId g))
                         pure (Just (currentRange (goalId g) ip), clauseOffsets file (ipClause ip) >>= toCurrent)
                       Nothing -> pure (Nothing, Nothing)
+                    rewritten <- case (reqCommand r, goal, range) of
+                      ("makeCase", Just g, Just rng) -> lift do
+                        equations <- rewriteEquations file (indexedText ti) (goalFrom g) `catchError` \_ -> pure []
+                        if null equations then pure Nothing else
+                          fmap (Resp_MakeCase (InteractionId (goalId g)) Response.Function) <$> rewriteClauses equations (InteractionId (goalId g)) rng (T.unpack input) `catchError` \_ -> pure Nothing
+                      _ -> pure Nothing
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
                       Left msg -> pure (Ran (Left msg) [] [] Nothing M.empty)
                       Right cmd -> do
-                        ran <- isolated (runInteractionCommand file cmd)
-                        rs <- takeResponses (srvSession srv)
+                        (ran, rs) <- case rewritten of
+                          Just response -> pure (True, [response])
+                          Nothing -> (,) <$> isolated (runInteractionCommand file cmd) <*> takeResponses (srvSession srv)
                         encoded <- encodeDisplayed (srvSites srv) adjust rs
                         given <- forM (solutions rs) \(n, e) -> do
                           ip <- lift (lookupInteractionPoint (InteractionId n))

@@ -19,6 +19,7 @@ module AgdaLsp.Agda.Compat
   , parseModule
   , parseTokens
   , callOf
+  , clauseLHS
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
@@ -106,6 +107,11 @@ parseTokens _ = parseFile tokensParser
 
 callOf :: TCEnv -> Maybe (Closure Call)
 callOf = envCall
+
+clauseLHS :: C.Declaration -> Maybe C.LHS
+clauseLHS = \case
+  C.FunClause lhs _ _ _ -> Just lhs
+  _ -> Nothing
 
 constraintsTakeRewrite :: Bool
 constraintsTakeRewrite = False

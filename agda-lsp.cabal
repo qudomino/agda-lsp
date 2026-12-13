@@ -46,6 +46,7 @@ library
     AgdaLsp.Agda.Compat
     AgdaLsp.Agda.Session
     AgdaLsp.Aspect
+    AgdaLsp.CaseSplit
     AgdaLsp.Commands
     AgdaLsp.Keywords
     AgdaLsp.Library

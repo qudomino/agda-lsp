@@ -230,7 +230,11 @@ and the text in the hole, and turns the responses into edits
 auto are given to their goals, so that Agda decides on parentheses, and a
 solution that Agda does not accept is left in its hole; case split
 replaces the clause's left- and right-hand sides, whose range Agda records for
-the interaction point, and keeps its where declarations. Compile reads the file
+the interaction point, and keeps its where declarations. A clause with
+rewrite equations is checked as a with-function, whose clauses Agda gives
+with the with-patterns of the rewriting; for such a clause the server calls
+Agda's `makeCase` itself and writes each clause with the clause's own
+patterns and its rewrite equations, printed by Agda. Compile reads the file
 from disk, so it refuses unsaved text (the extension saves first), and runs on
 a copy of the document's command state in Agda's interaction mode, in which the
 backends place their output under the project root.

@@ -1412,6 +1412,16 @@ tests root =
         liftIO do
           assertEqual (T.unpack after) [] [d ^. L.message | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error]
           assertBool (T.unpack after) ("\ninv ⊕ = ?\ninv ⊖ = ?\n" `T.isSuffixOf` after)
+    , testCase "case split in a clause with rewrite equations keeps them" $ session root do
+        liftIO (TIO.writeFile (root </> "RewriteSplit.agda") "module RewriteSplit where\n\nopen import Nat\nopen import Agda.Builtin.Equality\n\nf : (a b : ℕ) → a ≡ b → ℕ\nf a b e rewrite e = {! a !}\n")
+        (doc, _) <- openChecked "RewriteSplit.agda"
+        text <- documentContents doc
+        _ <- run doc (positionOf "{! a !}" text) "makeCase" []
+        diags <- recheck
+        after <- documentContents doc
+        liftIO do
+          assertBool (T.unpack after) ("\nf zero b e rewrite e = ?\nf (suc a) b e rewrite e = ?\n" `T.isSuffixOf` after)
+          assertEqual (T.unpack after) [] [d ^. L.message | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error]
     , testCase "case split keeps the indentation of the clause" $ session root do
         (doc, _) <- openChecked "Split.agda"
         text <- documentContents doc

@@ -281,6 +281,14 @@ tests root =
           assertBool (show h) ("Copies.N.f : (A : Set) → A → A" `T.isInfixOf` h)
           assertBool (show x) ("x : A" `T.isInfixOf` x)
           assertEqual "outline" [("N", ["f"]), ("g", [])] names
+    , testCase "the outline and hover know an unused definition of a where block" $ session root do
+        liftIO (TIO.writeFile (root </> "UnusedWhere.agda") "module UnusedWhere where\n\nopen import Nat\n\nf : ℕ\nf = zero\n  where\n    h : ℕ\n    h = zero\n")
+        (doc, _) <- openChecked "UnusedWhere.agda"
+        syms <- getDocumentSymbols doc
+        let names = case syms of
+              Right ss -> [(s ^. L.name, maybe [] (map (^. L.name)) (s ^. L.children)) | s <- ss]
+              Left _ -> []
+        liftIO $ assertEqual "outline" [("f", ["h"])] names
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

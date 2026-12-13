@@ -6,7 +6,7 @@
 module AgdaLsp.Server (run) where
 
 import Agda.Interaction.Base (ComputeMode (..), Interaction' (..), Rewrite (..), UseForce (..))
-import Agda.Syntax.Common.Pretty (prettyShow)
+import Agda.Syntax.Common.Pretty (prettyShow, render)
 import Control.Applicative ((<|>))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
@@ -39,7 +39,7 @@ import Data.Bifunctor (bimap)
 import Data.Either (lefts)
 import Data.Functor ((<&>))
 import GHC.Generics (Generic)
-import Control.Lens ((&), (?~), (^.), (^..), (^?), _Just)
+import Control.Lens ((&), (?~), (^.), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Except (catchError)
@@ -48,7 +48,6 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as J
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
-import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
 import Data.Char (isSpace)
@@ -358,15 +357,14 @@ handlers srv =
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
                   rs <- takeResponses (srvSession srv)
-                  (,) <$> encodeDisplayed (srvSites srv) rs <*> goalSegments (srvSites srv) rs
-                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int [J.Value])) of
+                  (,) <$> encodeDisplayed (srvSites srv) rs <*> goalsPrinted (srvSites srv) rs
+                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int (T.Text, [J.Value]))) of
                       Just (Right (v : _, _)) -> Just v
                       _ -> Nothing
-                    rendered = case outcome of
+                    printed = case outcome of
                       Just (Right (_, m)) -> m
                       _ -> M.empty
-                    types = M.fromList (maybe [] goalTypesOf info)
-                    retyped = s {snapGoals = [g {goalType = M.findWithDefault (goalType g) (goalId g) types, goalRendered = M.findWithDefault (goalRendered g) (goalId g) rendered} | g <- snapGoals s]}
+                    retyped = s {snapGoals = [maybe g (\(ty, segments) -> g {goalType = ty, goalRendered = segments}) (M.lookup (goalId g) printed) | g <- snapGoals s]}
                 respond (Right (goalsResult (Just retyped) info pos state))
               _ -> do
                 info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
@@ -756,12 +754,11 @@ checkText session sites args file version text previous = inDocument session fil
       _ <- runInteractionCommand file (Cmd_metas Simplified)
       rs <- takeResponses session
       encoded <- encodeDisplayed sites rs
-      rendered <- goalSegments sites rs
+      printed <- goalsPrinted sites rs
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
-          goalTypes = goalTypesOf info
-      snap <- takeSnapshot sites file version text result goalTypes rendered
+      snap <- takeSnapshot sites file version text result printed
       pure (snap, info)
     Left err -> do
       shown <- takeHighlighting session
@@ -769,12 +766,12 @@ checkText session sites args file version text previous = inDocument session fil
       pure (snap, J.Null)
 
 -- | The goals of a goal list, each printed as Agda prints it there.
-goalSegments :: SiteIndex -> [Response] -> CommandM (M.Map Int [J.Value])
-goalSegments sites rs = lift do
+goalsPrinted :: SiteIndex -> [Response] -> CommandM (M.Map Int (T.Text, [J.Value]))
+goalsPrinted sites rs = lift do
   modules <- moduleFiles
   docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> goalDocs i `catchError` \_ -> pure []
   kinds <- siteKinds sites (map snd docs) `catchError` \_ -> pure M.empty
-  pure (M.fromList [(n, segmentsJSON modules kinds d) | (n, d) <- docs])
+  pure (M.fromList [(n, (T.pack (render d), segmentsJSON modules kinds d)) | (n, d) <- docs])
 
 encodeDisplayed :: SiteIndex -> [Response] -> CommandM [J.Value]
 encodeDisplayed sites rs = lift do
@@ -813,14 +810,6 @@ progressiveHighlighting srv nuri ti = go 0
           refreshTokens
           go (IM.size toks)
         else go shown
-
-goalTypesOf :: J.Value -> [(Int, T.Text)]
-goalTypesOf info =
-  [ (fromIntegral n, t)
-  | g <- info ^.. key "info" . key "visibleGoals" . values
-  , Just n <- [g ^? key "constraintObj" . key "id" . _Integer]
-  , Just t <- [g ^? key "type" . _String]
-  ]
 
 synchronous :: IO a -> IO (Either SomeException a)
 synchronous act =

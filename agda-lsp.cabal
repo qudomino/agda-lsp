@@ -65,7 +65,6 @@ library
     directory,
     filepath,
     lens,
-    lens-aeson,
     lsp ^>=2.8,
     lsp-types,
     mtl,

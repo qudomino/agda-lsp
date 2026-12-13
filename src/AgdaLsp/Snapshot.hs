@@ -78,7 +78,7 @@ import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, isJust, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Agda.TypeChecking.Errors.Names (typeErrorString)
@@ -271,8 +271,8 @@ goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, 
   g : _ -> Just g
   [] -> Nothing
 
-takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> [(Int, T.Text)] -> M.Map Int [J.Value] -> CommandM Snapshot
-takeSnapshot index file version text result goalTypes rendered = do
+takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> M.Map Int (T.Text, [J.Value]) -> CommandM Snapshot
+takeSnapshot index file version text result printed = do
   ips <- gets theInteractionPoints
   lift do
     modules <- moduleFiles
@@ -308,7 +308,8 @@ takeSnapshot index file version text result goalTypes rendered = do
       pure do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
-        Just (Goal n from to (fromMaybe "" (lookup n goalTypes)) (M.findWithDefault [] n rendered) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
+            (ty, segments) = M.findWithDefault ("", []) n printed
+        Just (Goal n from to ty segments [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
     warnings <- getAllWarnings AllWarnings
     diags <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))

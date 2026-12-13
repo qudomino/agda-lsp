@@ -17,6 +17,7 @@ module AgdaLsp.Agda.Compat
   , mdOnlyAgdaBlocks
   , moduleToSource
   , parseModule
+  , parseTokens
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
@@ -54,7 +55,8 @@ import Agda.Interaction.Base qualified as IB
 import Agda.Interaction.Options (CommandLineOptions, optMdOnlyAgdaBlocks)
 import Agda.Syntax.Concrete qualified as C
 import Agda.Syntax.Concrete.Attribute (Attributes)
-import Agda.Syntax.Parser (PM, moduleParser, parseFile)
+import Agda.Syntax.Parser (PM, moduleParser, parseFile, tokensParser)
+import Agda.Syntax.Parser.Tokens (Token)
 import Agda.Syntax.Common (FileType)
 import Agda.Syntax.Position (RangeFile)
 import Control.Monad.State (evalStateT, lift)
@@ -96,6 +98,9 @@ mdOnlyAgdaBlocks = optMdOnlyAgdaBlocks
 
 parseModule :: Bool -> RangeFile -> String -> PM ((C.Module, Attributes), FileType)
 parseModule mdOnly = parseFile mdOnly moduleParser
+
+parseTokens :: Bool -> RangeFile -> String -> PM (([Token], Attributes), FileType)
+parseTokens mdOnly = parseFile mdOnly tokensParser
 
 constraintsTakeRewrite :: Bool
 constraintsTakeRewrite = True

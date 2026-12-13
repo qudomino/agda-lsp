@@ -1095,12 +1095,14 @@ tests root =
           assertBool (show equality) (length equality == 4 && all (isJust . snd) equality && all ((== snd (equality !! 2)) . snd) (take 3 equality))
     , testCase "completion after import offers the modules Agda can find" $ session root do
         (doc, _) <- openChecked "Goals.agda"
-        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "open import Agda.Builtin.Eq\nimport \n"))]
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "open import Agda.Builtin.Eq\nimport \n-- import \n"))]
         builtin <- map (^. L.label) <$> getCompletions doc (Position 1 27)
         top <- map (^. L.label) <$> getCompletions doc (Position 2 7)
+        commented <- map (^. L.label) <$> getCompletions doc (Position 3 10)
         liftIO do
           assertBool (show builtin) ("Equality" `elem` builtin && "Nat" `elem` builtin && "data" `notElem` builtin)
           assertBool (show top) ("Nat" `elem` top && "Agda" `elem` top && "Goals" `elem` top)
+          assertBool (show commented) ("Agda" `notElem` commented)
     , testCase "completion offers the variables of the clause and the local definitions" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         text <- documentContents doc

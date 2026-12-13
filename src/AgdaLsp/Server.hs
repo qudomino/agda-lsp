@@ -10,6 +10,9 @@ import Agda.Syntax.Common.Pretty (prettyShow, render)
 import Control.Applicative ((<|>))
 import Agda.Interaction.Command (CommandM, localStateCommandM)
 import Agda.Syntax.Position qualified as P
+import Agda.Syntax.Parser (runPMIO)
+import Agda.Utils.FileName qualified as FileName
+import Agda.Syntax.Parser.Tokens qualified as AT
 import Agda.Interaction.JSON (encodeTCM)
 import Agda.Interaction.JSONTop ()
 import Agda.Interaction.Response (Response, Response_boot (..))
@@ -234,7 +237,10 @@ handlers srv =
         vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
         onLibrary srv (p ^. L.textDocument . L.uri) (\args file ti -> liftIO (libraryCompletions args file ti (p ^. L.position)) >>= respond . Right . InL) $ anySnapshot srv (p ^. L.textDocument . L.uri) \found -> do
           let current = indexText . virtualFileText <$> vf
-          case (found, importedPrefix =<< (lineBefore (p ^. L.position) <$> (current <|> (snapText <$> found)))) of
+          prefix <- case (uriToFilePath (p ^. L.textDocument . L.uri), current <|> (snapText <$> found)) of
+            (Just file, Just ti) -> liftIO (importedPrefix file ti (p ^. L.position))
+            _ -> pure Nothing
+          case (found, prefix) of
             (Just s, Just prefix) -> liftIO (moduleItems (snapIncludeDirs s) prefix) >>= respond . Right . InL
             (Nothing, _) -> respond (Right (InL (keywordItems (srvKeywords srv))))
             (Just s, Nothing) -> respond (Right (InL (completions (srvKeywords srv) s current (p ^. L.position))))
@@ -1132,16 +1138,23 @@ blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing N
 keywordItems :: [T.Text] -> [CompletionItem]
 keywordItems ks = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- ks]
 
-lineBefore :: Position -> TextIndex -> T.Text
-lineBefore pos@(Position l _) ti = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
-
-importedPrefix :: T.Text -> Maybe T.Text
-importedPrefix before = case reverse (T.words before) of
-  "import" : _ | endsInSpace -> Just ""
-  partial : "import" : _ | not endsInSpace -> Just partial
-  _ -> Nothing
+importedPrefix :: FilePath -> TextIndex -> Position -> IO (Maybe T.Text)
+importedPrefix file ti pos = do
+  let before = T.take (positionToOffset ti pos - 1) (indexedText ti)
+      partial = T.takeWhileEnd (not . isSpace) before
+      preceding = T.dropEnd (T.length partial) before
+  fp <- FileName.absolute file
+  (lexed, _) <- runPMIO (Compat.parseTokens False (P.mkRangeFile fp Nothing) (T.unpack preceding))
+  pure case lexed of
+    Right ((tokens, _), _)
+      | AT.TokKeyword AT.KwImport i : _ <- reverse [t | t <- tokens, not (eof t)]
+      , T.all isSpace (T.drop (fromIntegral (P.posPos (P.iEnd i)) - 1) preceding) ->
+          Just partial
+    _ -> Nothing
   where
-    endsInSpace = maybe False (isSpace . snd) (T.unsnoc before)
+    eof = \case
+      AT.TokEOF {} -> True
+      _ -> False
 
 moduleItems :: [FilePath] -> T.Text -> IO [CompletionItem]
 moduleItems dirs prefix = do

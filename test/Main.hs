@@ -785,6 +785,31 @@ tests root =
         _ <- waitForDiagnostics
         after <- liftIO (BS.readFile ifile)
         liftIO $ assertBool "interface unchanged" (before == after)
+    , testCase "hover shows the types of variables bound in signatures, used or not" $ session root do
+        liftIO . TIO.writeFile (root </> "Signatures.agda") . T.unlines $
+          [ "module Signatures where"
+          , ""
+          , "open import Nat"
+          , ""
+          , "data Vec (A : Set) : ℕ → Set where"
+          , "  []  : Vec A zero"
+          , "  _∷_ : ∀ {n} (x : A) (xs : Vec A n) → Vec A (suc n)"
+          , ""
+          , "unused : (u : ℕ) → {v : Pair ℕ ℕ} → ℕ"
+          , "unused _ = zero"
+          ]
+        (doc, _) <- openChecked "Signatures.agda"
+        text <- documentContents doc
+        let typeOf needle = hoverText <$> getHover doc (positionOf needle text)
+        x <- typeOf "x : A"
+        xs <- typeOf "xs : Vec"
+        u <- typeOf "u : ℕ"
+        v <- typeOf "v : Pair"
+        liftIO do
+          assertBool (show x) ("x : A" `T.isInfixOf` x)
+          assertBool (show xs) ("xs : Vec A n" `T.isInfixOf` xs)
+          assertBool (show u) ("u : ℕ" `T.isInfixOf` u)
+          assertBool (show v) ("v : Pair ℕ ℕ" `T.isInfixOf` v)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

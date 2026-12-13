@@ -60,7 +60,7 @@ import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
-import Agda.Syntax.Internal (Clause (..), DeBruijnPattern, Dom, Telescope, Type, telToList, unDom)
+import Agda.Syntax.Internal (Clause (..), DeBruijnPattern, Dom, Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
 import Agda.Syntax.Concrete.Name qualified as CN
 import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
 import Agda.Utils.Null (empty)
@@ -287,7 +287,7 @@ takeSnapshot index file version text result goalTypes rendered = do
           let txt = T.pack (render doc)
           liftIO (modifyIORef' recorded (M.insert txt doc))
           pure txt
-    (names, symbols, (clauses, moduleParams)) <- localScope do
+    (names, symbols, (clauses, declared)) <- localScope do
       setScope inside
       refreshInverseScope
       found <- nameInfos record index modules own wanted
@@ -299,7 +299,9 @@ takeSnapshot index file version text result goalTypes rendered = do
       syms <- documentSymbols file ti (iModuleName iface) own
       cls <- clauseVariables record file ti tokens own
       params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
-      pure (found <> renamed, syms, (cls, params))
+      checked <- HMap.toList . (^. sigDefinitions) <$> getSignature
+      binders <- typeBinders record file checked
+      pure (found <> renamed, syms, (cls, binders <> params))
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
       ctx <- goalContext record file ii
@@ -329,7 +331,7 @@ takeSnapshot index file version text result goalTypes rendered = do
         , snapModuleFiles = modules
         , snapImports = imports
         , snapClauses = [(from, to, vars) | (from, to, vars, _) <- clauses]
-        , snapBound = M.fromList (moduleParams <> concat [sites | (_, _, _, sites) <- clauses] <> concatMap goalSites goals)
+        , snapBound = M.fromList (declared <> concat [sites | (_, _, _, sites) <- clauses] <> concatMap goalSites goals)
         , snapLastGood = False
         , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
@@ -380,6 +382,20 @@ clauseVariables record file ti tokens defs =
           pure (Just (from, to, vars, sites))
         _ -> pure Nothing
     _ -> pure []
+
+typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, T.Text)]
+typeBinders record file defs = concat <$> forM defs \(_, d) -> inTopContext (binders (defType d)) `catchError` \_ -> pure []
+  where
+    binders :: Type -> TCM [(Int, T.Text)]
+    binders t = case unEl t of
+      Pi dom b -> do
+        here <- case domName dom >>= offsetsIn file . P.getRange of
+          Just (from, _) -> (\ty -> [(from, ty)]) <$> (record =<< prettyTCM (unDom dom))
+          Nothing -> pure []
+        inner <- binders (unDom dom)
+        rest <- underAbstraction dom b binders
+        pure (here <> inner <> rest)
+      _ -> pure []
 
 -- | The types of module parameters by their binding sites: the bound
 --   variables between a module's name and the @where@ ending its header.

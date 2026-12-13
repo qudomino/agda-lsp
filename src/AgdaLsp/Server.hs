@@ -1493,7 +1493,12 @@ goalsResult found info pos (checking, outdated) = case found of
 
 goalDetails :: Server -> Uri -> Position -> Rewrite -> Lsp J.Value
 goalDetails srv uri pos rw = do
-  snap <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
+  let nuri = toNormalizedUri uri
+  stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+  vf <- getVirtualFile nuri
+  snap <- forM stored \s -> case vf of
+    Just f | snapVersion s < virtualFileVersion f -> liftIO (movedTo srv nuri (virtualFileVersion f) (virtualFileText f) s)
+    _ -> pure s
   case (snap, uriToFilePath uri) of
     (Just s, Just file)
       | snapLoaded s || snapLastGood s

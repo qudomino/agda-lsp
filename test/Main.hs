@@ -314,6 +314,34 @@ tests root =
             located <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) (J.object ["uri" .= (doc ^. L.uri), "file" .= (d ^? key "file" . _String), "module" .= (d ^? key "module" . _String), "offset" .= (d ^? key "offset" . _Integer)])
             liftIO $ assertEqual (rendered hover) (Just (J.toJSON (positionOf "T : Set" text))) (either (const Nothing) (^? key "range" . key "start") (located ^. L.result))
           [] -> liftIO (assertFailure (rendered hover))
+    , testCase "agda/goal finds the goal under the cursor in the current text while a check runs" $ session root do
+        stamp <- liftIO getCurrentTime
+        liftIO . TIO.writeFile (root </> "GoalMoved.agda") . T.unlines $
+          [ "module GoalMoved where"
+          , ""
+          , "open import Agda.Builtin.Nat"
+          , "open import Agda.Builtin.Equality"
+          , ""
+          , "fib : Nat → Nat"
+          , "fib zero = zero"
+          , "fib (suc zero) = suc zero"
+          , "fib (suc (suc n)) = fib n + fib (suc n)"
+          , ""
+          , "slow : fib 30 ≡ 832040"
+          , "slow = refl"
+          , ""
+          , "g : Nat"
+          , "g = {! !}"
+          , ""
+          , "-- " <> T.pack (show stamp)
+          ]
+        (doc, _) <- openChecked "GoalMoved.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "-- one\n-- two\n"))]
+        liftIO (threadDelay 400000)
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) (J.object ["textDocument" .= doc, "position" .= positionOf "{! !}" text])
+        detail <- either (fail . show) pure (r ^. L.result)
+        liftIO $ assertEqual (rendered detail) (Just 0) (detail ^? key "goal" . _Integer)
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

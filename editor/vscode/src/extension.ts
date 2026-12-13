@@ -6,7 +6,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { Decorations } from "./decorations";
 import { agdaLanguages, GoalView, Goals, isAgda, openDefinition, PanelSettings, Printing, printingOptions } from "./panel";
-import { codeHtml, HoverSegment } from "./hoverHtml";
+import { codeHtml, HoverSegment, rowsHtml } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { editedRegion, firstHoleIn, followRegion, Region } from "./editRegion";
 import { agdaStyles, Style } from "./themeColours";
@@ -134,7 +134,7 @@ function watchVersionFiles(): void {
 
 interface RichHover {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
-  parts: ({ text: string } | { code: HoverSegment[] })[];
+  parts: ({ text: string } | { code: HoverSegment[] } | { rows: HoverSegment[][][] })[];
 }
 
 let styles: Promise<Record<string, Style>> | undefined;
@@ -160,6 +160,10 @@ async function richHover(document: vscode.TextDocument, position: vscode.Positio
   for (const part of rich.parts) {
     if ("text" in part) {
       markdown.appendMarkdown(`${part.text}\n\n`);
+      continue;
+    }
+    if ("rows" in part) {
+      markdown.appendMarkdown(`${rowsHtml(part.rows, palette, link)}\n\n`);
       continue;
     }
     markdown.appendMarkdown(`${codeHtml(part.code, palette, link)}\n\n`);

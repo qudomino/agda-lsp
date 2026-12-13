@@ -52,7 +52,7 @@ import Data.Aeson.Lens (key, values, _Integer, _String)
 import Data.Aeson.Types qualified as J
 import Data.IntMap.Strict qualified as IM
 import Data.Char (isSpace)
-import Data.List (intercalate, isPrefixOf, isSuffixOf, sortOn)
+import Data.List (isPrefixOf, isSuffixOf, sortOn, transpose)
 import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
@@ -941,7 +941,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
       _ -> pure Nothing
   _ -> pure Nothing
 
-data Part = Code [Piece] | Prose T.Text
+data Part = Code [Piece] | Rows [[[Piece]]] | Prose T.Text
 
 data Piece = Plain T.Text | Typed T.Text | Shown T.Text [J.Value] | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
@@ -952,7 +952,7 @@ hoverParts s probed off = case goalAt s off of
       ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
       , Prose ("**Goal** ?" <> T.pack (show (goalId g)))
           : Code [Typed (goalType g)]
-          : [Code (intercalate [Plain "\n"] [[Plain (x <> " : "), Typed ty] | (x, ty) <- goalContext' g]) | not (null (goalContext' g))]
+          : [Rows [[[Plain x], [Plain ":"], [Typed ty]] | (x, ty) <- goalContext' g] | not (null (goalContext' g))]
       )
   Nothing -> do
     t <- tokenAt s off
@@ -978,7 +978,14 @@ hoverAt s probed off = do
   (range, parts) <- hoverParts s probed off
   let markdown = \case
         Prose t -> t
-        Code pieces -> "```agda\n" <> T.concat (map pieceText pieces) <> "\n```"
+        Code pieces -> code (T.concat (map pieceText pieces))
+        Rows rows ->
+          let cells = map (map (T.concat . map pieceText)) rows
+              widths = map (maximum . map T.length) (transpose (map init cells))
+              row cs = T.intercalate " " (zipWith (\w c -> T.justifyLeft w ' ' c) widths (init cs) <> [indented (sum widths + length widths) (last cs)])
+           in code (T.intercalate "\n" (map row cells))
+      code t = "```agda\n" <> t <> "\n```"
+      indented n = T.intercalate ("\n" <> T.replicate n " ") . T.splitOn "\n"
       pieceText = \case
         Plain t -> t
         Typed t -> t
@@ -996,6 +1003,7 @@ richHover s probed off = case hoverParts s probed off of
           .= [ case part of
                  Prose t -> J.object ["text" .= t]
                  Code pieces -> J.object ["code" .= concatMap segments pieces]
+                 Rows rows -> J.object ["rows" .= map (map (concatMap segments)) rows]
              | part <- parts
              ]
       ]

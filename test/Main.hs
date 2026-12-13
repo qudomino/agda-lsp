@@ -845,6 +845,13 @@ tests root =
         hover <- either (fail . show) pure (r ^. L.result)
         let segs = hover ^.. key "parts" . values . key "code" . values
         liftIO $ assertBool (rendered hover) (any (\x -> x ^? key "text" . _String == Just "ℕ" && x ^? key "type" . _String == Just "type") segs)
+    , testCase "agda/hover gives a goal's context as rows of a name, a colon and a type" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "m + zero !}" text])
+        hover <- either (fail . show) pure (r ^. L.result)
+        let rows = [[T.concat (cell ^.. values . key "text" . _String) | cell <- row ^.. values] | row <- hover ^.. key "parts" . values . key "rows" . values]
+        liftIO $ assertEqual (rendered hover) [["m", ":", "ℕ"]] rows
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

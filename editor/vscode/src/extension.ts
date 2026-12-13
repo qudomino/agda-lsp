@@ -47,7 +47,7 @@ function config(): vscode.WorkspaceConfiguration {
 
 function panelSettings(): PanelSettings {
   const chosen = chosenPrinting();
-  return { rewrite: currentRewrite(), computeMode: currentComputeMode(), printing: Object.fromEntries(printingOptions.map((o) => [o.name, chosen[o.name] ?? o.byDefault])) };
+  return { rewrite: currentRewrite(), computeMode: currentComputeMode(), printing: Object.fromEntries(printingOptions.map((o) => [o.name, chosen[o.name] ?? o.byDefault])), onLoad: config().get<string>("checkOn", "edit") === "load" };
 }
 
 async function choose(name: "rewrite" | "computeMode", value: string): Promise<void> {
@@ -696,7 +696,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("agda-lsp.server") || e.affectsConfiguration("agda-lsp.agda") || e.affectsConfiguration("agda-lsp.agdaVersion")) void restart();
-      if (e.affectsConfiguration("agda-lsp.rewrite") || e.affectsConfiguration("agda-lsp.computeMode")) {
+      if (e.affectsConfiguration("agda-lsp.rewrite") || e.affectsConfiguration("agda-lsp.computeMode") || e.affectsConfiguration("agda-lsp.checkOn")) {
         view?.settingsChanged();
         view?.refreshSoon();
       }

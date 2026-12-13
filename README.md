@@ -10,7 +10,10 @@ panel. See `docs/DESIGN.md` for how it works.
   editor's text rather than the saved file. As in the Emacs mode, a check
   after an edit reuses Agda's results for the declarations before it. Typing inside a hole does not
   check again, and when the file has an error, what the last successful
-  check found stays usable.
+  check found stays usable. With `agda-lsp.checkOn` set to `load`, a file
+  is checked only by Load (`C-c C-l`) and after a goal command that changes
+  its text, as in the Emacs mode; goal commands use the last check, and its
+  highlighting and errors follow the edits.
 - Diagnostics: errors, warnings and unsolved metas, with Agda's name for
   each as its code.
 - Semantic highlighting from Agda's own highlighting, with modifiers for
@@ -228,6 +231,8 @@ normalisation is asked for. A key binding can pass another one to a command:
 ## Settings
 
 - `agda-lsp.agdaArgs`: Agda's command-line options.
+- `agda-lsp.checkOn`: `edit` checks after each change (the default), `load`
+  only on Load and after a goal command that changes the text.
 - `agda-lsp.rewrite`, `agda-lsp.computeMode`: the normalisation and compute
   mode until a workspace chooses them in the panel.
 - `agda-lsp.backend`: the backend of *Compile*.

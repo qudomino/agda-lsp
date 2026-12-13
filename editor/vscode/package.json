@@ -190,6 +190,19 @@
           "default": "agda-lsp",
           "markdownDescription": "Path to the `agda-lsp` executable."
         },
+        "agda-lsp.checkOn": {
+          "type": "string",
+          "enum": [
+            "edit",
+            "load"
+          ],
+          "enumDescriptions": [
+            "Check after each change, once the edits pause.",
+            "Check only on Load (C-c C-l) and after a goal command that changes the text, as in Agda's Emacs mode."
+          ],
+          "default": "edit",
+          "markdownDescription": "When Agda files are checked. With `load`, opening, editing and saving a file do not check it; goal commands use the last check, and the highlighting and errors of that check follow your edits."
+        },
         "agda-lsp.debounce": {
           "type": "number",
           "default": 300,

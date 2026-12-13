@@ -16,6 +16,7 @@ export interface Goals {
   checking: boolean;
   outdated?: boolean;
   pending?: boolean;
+  unchecked?: boolean;
   info?: unknown;
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
@@ -34,6 +35,7 @@ export interface PanelSettings {
   rewrite: string;
   computeMode: string;
   printing: Printing;
+  onLoad: boolean;
 }
 
 export interface SettingSetters {

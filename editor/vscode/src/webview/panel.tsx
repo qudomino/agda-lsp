@@ -53,6 +53,7 @@ interface Goals {
   checking: boolean;
   outdated?: boolean;
   pending?: boolean;
+  unchecked?: boolean;
   info?: { rendered?: Rendered };
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
@@ -126,6 +127,7 @@ interface Settings {
   rewrite: string;
   computeMode: string;
   printing: PrintingOption[];
+  onLoad: boolean;
 }
 
 type Incoming =
@@ -367,6 +369,7 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
   const { goals, goal } = view;
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
   if (goals.pending || goal?.pending) return <p class="empty">Waiting for Agda…</p>;
+  if (goals.unchecked && !goals.checking) return <p class="empty">Not checked yet: load the file (C-c C-l).</p>;
   if (!goal?.responses) return <p class="empty">{goals.goals.length ? "The cursor is not in a goal." : "No goals."}</p>;
   const asked = goalDisplay(display);
   const shown = asked && asked.goal === goal.goal ? asked : goal;
@@ -501,7 +504,11 @@ function SettingsSection({ settings }: { settings: Settings }) {
           {o.label}
         </label>
       ))}
-      <p class="dim">These apply to this workspace. Changing what is shown checks the open documents again; options in a file or in agda-lsp.agdaArgs take precedence.</p>
+      <p class="dim">
+        {settings.onLoad
+          ? "These apply to this workspace. Implicit and irrelevant arguments are shown or hidden at once, the other options from the next load; options in a file or in agda-lsp.agdaArgs take precedence."
+          : "These apply to this workspace. Changing what is shown checks the open documents again; options in a file or in agda-lsp.agdaArgs take precedence."}
+      </p>
     </section>
   );
 }
@@ -536,9 +543,9 @@ function Panel() {
             </span>
             <span
               class={`tag${!view.goals.loaded && !view.goals.checking && !view.goals.outdated ? " error" : ""}`}
-              title={view.goals.outdated ? "Not checked since the last change" : undefined}
+              title={view.goals.outdated && !view.goals.unchecked ? "Not checked since the last change" : undefined}
             >
-              {view.goals.checking ? "checking" : view.goals.outdated ? "changed" : view.goals.loaded ? "checked" : "has errors"}
+              {view.goals.checking ? "checking" : view.goals.unchecked ? "not checked" : view.goals.outdated ? "changed" : view.goals.loaded ? "checked" : "has errors"}
             </span>
           </>
         ) : null}

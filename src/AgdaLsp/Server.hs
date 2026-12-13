@@ -71,7 +71,7 @@ import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, li
 import System.FilePath (takeExtension, takeFileName, (</>))
 import System.Timeout (timeout)
 
-data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String], cfgPrinting :: M.Map String Bool}
+data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String], cfgPrinting :: M.Map String Bool, cfgOnLoad :: Bool}
 
 parseSettings :: Config -> J.Value -> Either T.Text Config
 parseSettings old =
@@ -80,6 +80,7 @@ parseSettings old =
       <$> (fromMaybe (cfgDebounce old) <$> o J..:? "debounce")
       <*> (fromMaybe (cfgAgdaArgs old) <$> o J..:? "agdaArgs")
       <*> (fromMaybe (cfgPrinting old) <$> o J..:? "printing")
+      <*> (maybe (cfgOnLoad old) (== ("load" :: T.Text)) <$> o J..:? "checkOn")
 
 -- | Agda's command-line arguments: the printing options as flags, then the
 --   arguments given, so that those and the file's own options take precedence.
@@ -123,14 +124,14 @@ run = do
   srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
-      { defaultConfig = Config 300 [] M.empty
+      { defaultConfig = Config 300 [] M.empty False
       , configSection = "agda-lsp"
       , parseConfig = parseSettings
       , onConfigChange = \new -> do
           old <- liftIO (atomically (swapTVar (srvArgs srv) (agdaArguments new)))
           when (agdaArguments new /= old) do
             open <- liftIO (M.keys <$> readTVarIO (srvSnapshots srv))
-            mapM_ (schedule srv True) open
+            unless (cfgOnLoad new) (mapM_ (schedule srv True) open)
             libraries <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
             mapM_ (checkLibrary srv True) libraries
       , doInitialize = \env _ -> pure (Right env)
@@ -157,7 +158,8 @@ handlers srv =
         let item = msg ^. L.params . L.textDocument
             nuri = toNormalizedUri (item ^. L.uri)
         liftIO (atomically (modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))))
-        if isJust (libraryFile nuri) then checkLibrary srv True nuri else schedule srv True nuri
+        onLoad <- cfgOnLoad <$> getConfig
+        if isJust (libraryFile nuri) then checkLibrary srv True nuri else unless onLoad (schedule srv True nuri)
     , notificationHandler SMethod_TextDocumentDidChange \msg -> do
         let p = msg ^. L.params
             nuri = toNormalizedUri (p ^. L.textDocument . L.uri)
@@ -358,7 +360,9 @@ handlers srv =
             case (found, rw, uriToFilePath uri) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
                 adjust <- stateMove srv (toNormalizedUri uri) file
+                config <- getConfig
                 outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+                  shownArguments config file
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
                   rs <- takeResponses (srvSession srv)
@@ -608,6 +612,45 @@ schedule srv now nuri = do
 
 changed :: Server -> NormalizedUri -> Lsp ()
 changed srv nuri = do
+  onLoad <- cfgOnLoad <$> getConfig
+  if onLoad then followEdits srv nuri else checkChanged srv nuri
+
+holesWritten :: Server -> NormalizedUri -> Int32 -> Lsp ()
+holesWritten srv nuri version = inBackground do
+  liftIO . atomically $ do
+    e <- M.lookup nuri <$> readTVar (srvEdits srv)
+    unless (maybe True ((> version) . edVersion) e) retry
+  vf <- getVirtualFile nuri
+  stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+  forM_ ((,) <$> vf <*> stored) \(f, s) -> when (snapVersion s == version) do
+    move <- liftIO (moveSince srv nuri (virtualFileVersion f) (virtualFileText f) s)
+    moved <- liftIO (evaluate (force (withWrittenHoles move (virtualFileVersion f) (virtualFileText f) s)))
+    kept <- liftIO . atomically $ do
+      now <- M.lookup nuri <$> readTVar (srvSnapshots srv)
+      let unchanged = maybe False ((== version) . snapVersion) now
+      when unchanged (modifyTVar' (srvSnapshots srv) (M.insert nuri moved))
+      pure unchanged
+    when kept do
+      publish (fromNormalizedUri nuri) (Just (snapVersion moved)) (map (diagnostic moved) (snapDiagnostics moved))
+      sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/checked")) (J.object ["uri" .= fromNormalizedUri nuri, "version" .= snapVersion moved, "loaded" .= snapLoaded moved])
+
+shownArguments :: Config -> FilePath -> CommandM ()
+shownArguments config file =
+  when (cfgOnLoad config) $
+    forM_ [(ShowImplicitArgs, "show-implicit"), (ShowIrrelevantArgs, "show-irrelevant")] \(command, option) ->
+      forM_ (M.lookup option (cfgPrinting config)) \on -> runInteractionCommand file (command on)
+
+followEdits :: Server -> NormalizedUri -> Lsp ()
+followEdits srv nuri = do
+  vf <- getVirtualFile nuri
+  stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+  forM_ ((,) <$> vf <*> stored) \(f, s) -> do
+    moved <- liftIO (movedTo srv nuri (virtualFileVersion f) (virtualFileText f) s)
+    publish (fromNormalizedUri nuri) (Just (snapVersion moved)) (map (diagnostic moved) (snapDiagnostics moved))
+    refreshTokens
+
+checkChanged :: Server -> NormalizedUri -> Lsp ()
+checkChanged srv nuri = do
   vf <- getVirtualFile nuri
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
   pending <- liftIO (M.member nuri <$> readTVarIO (srvChecks srv))
@@ -641,8 +684,10 @@ changedOnDisk srv files = do
       own u = maybe False (`Set.member` canonical) (uriToFilePath (fromNormalizedUri u))
       changed = [u | u <- M.keys snaps, library || own u]
       importers = [u | (u, s) <- M.toList snaps, not (own u), not library, not (Set.disjoint canonical (snapImports s))]
-  mapM_ (schedule srv True) changed
-  mapM_ (schedule srv False) importers
+  onLoad <- cfgOnLoad <$> getConfig
+  unless onLoad do
+    mapM_ (schedule srv True) changed
+    mapM_ (schedule srv False) importers
   when library do
     opened <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
     mapM_ (checkLibrary srv True) opened
@@ -744,7 +789,9 @@ check srv nuri = do
         let ti = snapText snap
             questionMarks = [Edit (goalFrom g) (goalTo g) "{! !}" | g <- snapGoals snap, sliceOffsets ti (goalFrom g) (goalTo g) == "?"]
         current <- fmap virtualFileVersion <$> getVirtualFile nuri
-        unless (null questionMarks || current /= Just version) (applyEdits uri version ti "Goals" questionMarks (const (pure ())))
+        onLoad <- cfgOnLoad <$> getConfig
+        unless (null questionMarks || current /= Just version) $
+          applyEdits uri version ti "Goals" questionMarks \applied -> when (applied && onLoad) (holesWritten srv nuri version)
   where
     internalError e =
       Diagnostic (Range (Position 0 0) (Position 0 0)) (Just DiagnosticSeverity_Error) Nothing Nothing (Just "agda") ("agda-lsp: internal error: " <> T.pack (displayException e)) Nothing Nothing Nothing
@@ -1332,7 +1379,9 @@ runCommand srv uri pos r = do
       snap <- checkedSnapshot srv nuri (reqCommand r == "load")
       case snap of
         Nothing -> failure "this document is not open"
-        Just Nothing -> failure "the check of this document was aborted; edit it or load it again"
+        Just Nothing -> do
+          onLoad <- cfgOnLoad <$> getConfig
+          failure if onLoad then "the document has not been loaded: load it first" else "the check of this document was aborted; edit it or load it again"
         Just (Just s)
           | reqCommand r == "load" -> display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s])
           | not (snapLoaded s || snapLastGood s) -> failure "the document has errors and has not been checked successfully yet"
@@ -1356,7 +1405,9 @@ runCommand srv uri pos r = do
                     _ -> pure Just
                   adjust <- stateMove srv nuri file
                   let currentRange n ip = maybe (ipRange ip) (rangeAt (ipRange ip) (indexedText ti) . (\g -> (goalFrom g, goalTo g))) (lookupGoal s n)
+                  config <- getConfig
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
+                    shownArguments config file
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
                       Just g -> lift do
@@ -1386,6 +1437,12 @@ runCommand srv uri pos r = do
                         answer <- liftIO newEmptyMVar
                         applyEdits uri (snapVersion s) ti (csTitle spec) edits (liftIO . putMVar answer)
                         liftIO (takeMVar answer)
+                      onLoad <- cfgOnLoad <$> getConfig
+                      when (applied && onLoad) do
+                        liftIO . atomically $ do
+                          e <- M.lookup nuri <$> readTVar (srvEdits srv)
+                          unless (maybe True ((> snapVersion s) . edVersion) e) retry
+                        schedule srv False nuri
                       display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "name" .= reqCommand r, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
@@ -1454,13 +1511,16 @@ checkedSnapshot srv nuri always = do
     let version = virtualFileVersion f
     (stored, pending) <- liftIO $ atomically do
       (,) <$> (M.lookup nuri <$> readTVar (srvSnapshots srv)) <*> (M.member nuri <$> readTVar (srvChecks srv))
+    onLoad <- cfgOnLoad <$> getConfig
     let upToDate = maybe False ((>= version) . snapVersion) stored
-    when (not pending && (always || not upToDate)) (schedule srv True nuri)
-    liftIO $ atomically do
+    when (not pending && (always || not (upToDate || onLoad))) (schedule srv True nuri)
+    found <- liftIO $ atomically do
       checks <- readTVar (srvChecks srv)
       when (M.member nuri checks) retry
-      found <- M.lookup nuri <$> readTVar (srvSnapshots srv)
-      pure (mfilter ((>= version) . snapVersion) found)
+      M.lookup nuri <$> readTVar (srvSnapshots srv)
+    if onLoad
+      then forM found \s -> if snapVersion s < version then liftIO (movedTo srv nuri version (virtualFileText f) s) else pure s
+      else pure (mfilter ((>= version) . snapVersion) found)
 
 goalsParams :: J.Value -> J.Parser (Uri, Maybe Position, Maybe Rewrite)
 goalsParams = J.withObject "agda/goals" \o ->
@@ -1472,7 +1532,7 @@ goalParams = J.withObject "agda/goal" \o ->
 
 goalsResult :: Maybe Snapshot -> Maybe J.Value -> Maybe Position -> (Bool, Bool) -> J.Value
 goalsResult found info pos (checking, outdated) = case found of
-  Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking, "outdated" .= outdated]
+  Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking, "outdated" .= outdated, "unchecked" .= True]
   Just s ->
     J.object
       [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= printedText (goalType g), "segments" .= printedSegments (goalType g)] | g <- snapGoals s]
@@ -1504,7 +1564,9 @@ goalDetails srv uri pos rw = do
       | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
           adjust <- stateMove srv (toNormalizedUri uri) file
+          config <- getConfig
           outcome <- liftIO . latest srv "goal" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
+            shownArguments config file
             _ <- takeResponses (srvSession srv)
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)

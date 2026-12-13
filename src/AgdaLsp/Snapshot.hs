@@ -25,6 +25,7 @@ module AgdaLsp.Snapshot
   , rangeAt
   , importOffset
   , remapSnapshot
+  , withWrittenHoles
   , editInsideGoal
   , withLastGood
   , goalContext
@@ -199,7 +200,16 @@ tokenAt s off = case IM.lookupLE off (snapTokens s) of
   _ -> Nothing
 
 remapSnapshot :: Move -> Int32 -> T.Text -> Snapshot -> Snapshot
-remapSnapshot move version text s =
+remapSnapshot move = remapSnapshotWith (moveRange move) move
+
+withWrittenHoles :: Move -> Int32 -> T.Text -> Snapshot -> Snapshot
+withWrittenHoles move = remapSnapshotWith moveSpan move
+  where
+    moveSpan r = moveRange move r <|> written r
+    written (from, _) = (\a -> (a, a + T.length "{! !}")) <$> moveEnd move from
+
+remapSnapshotWith :: ((Int, Int) -> Maybe (Int, Int)) -> Move -> Int32 -> T.Text -> Snapshot -> Snapshot
+remapSnapshotWith moveSpan move version text s =
   s
     { snapVersion = version
     , snapText = indexText text
@@ -208,7 +218,7 @@ remapSnapshot move version text s =
     , snapGoals =
         [ g {goalFrom = a, goalTo = b, goalType = printed (goalType g), goalContext' = [(x, printed ty) | (x, ty) <- goalContext' g], goalSites = [(p, printed ty) | (at, ty) <- goalSites g, Just p <- [moveStart move at]]}
         | g <- snapGoals s
-        , Just (a, b) <- [range (goalFrom g, goalTo g)]
+        , Just (a, b) <- [moveSpan (goalFrom g, goalTo g)]
         ]
     , snapDiagnostics = [d {diagRange = r, diagFixes = mapMaybe fix (diagFixes d)} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
@@ -223,7 +233,7 @@ remapSnapshot move version text s =
     site d = if here d then maybe d (\p -> d {dsPos = p}) (moveStart move (dsPos d)) else d
     printed p = p {printedSegments = map (moveSegment (snapFile s) (moveStart move)) (printedSegments p)}
     token t = do
-      (a, b) <- range (tokFrom t, tokTo t)
+      (a, b) <- moveSpan (tokFrom t, tokTo t)
       Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
     fix f = do
       edits <- forM (fixEdits f) \(a, b, new) -> (\(a', b') -> (a', b', new)) <$> range (a, b)

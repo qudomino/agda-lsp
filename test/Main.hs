@@ -342,6 +342,47 @@ tests root =
         r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/goal")) (J.object ["textDocument" .= doc, "position" .= positionOf "{! !}" text])
         detail <- either (fail . show) pure (r ^. L.result)
         liftIO $ assertEqual (rendered detail) (Just 0) (detail ^? key "goal" . _Integer)
+    , testCase "checking on load checks a document only when it is loaded or a command edits it" $ session root do
+        sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["checkOn" .= ("load" :: T.Text)]]))
+        liftIO (TIO.writeFile (root </> "OnLoad.agda") "module OnLoad where\n\nopen import Nat\n\nf : ℕ → ℕ\nf n = {! suc !}\n\ng : ℕ\ng = ?\n")
+        doc <- openDoc "OnLoad.agda" agda
+        unchecked <- goals doc (Position 0 0)
+        refused <- run doc (Position 5 9) "goalType" []
+        loaded <- run doc (Position 0 0) "load" []
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "-- a comment\n"))]
+        text <- documentContents doc
+        afterEdit <- goals doc (Position 0 0)
+        goalType <- run doc (positionOf "{! suc !}" text) "goalType" []
+        stale <- goals doc (Position 0 0)
+        _ <- run doc (positionOf "{! suc !}" text) "refine" []
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        refined <- documentContents doc
+        after <- goals doc (Position 0 0)
+        liftIO do
+          assertEqual "unchecked" (Just True) (unchecked ^? key "unchecked" . _Bool)
+          assertBool (rendered refused) ("load it first" `isInfixOf` rendered refused)
+          assertEqual "loaded" (Just True) (loaded ^? key "loaded" . _Bool)
+          assertEqual "not checked after an edit" (Just True, Just False) (afterEdit ^? key "outdated" . _Bool, afterEdit ^? key "checking" . _Bool)
+          assertBool (rendered goalType) ("ℕ" `isInfixOf` rendered goalType)
+          assertEqual "not checked for a command that does not edit" (Just True) (stale ^? key "outdated" . _Bool)
+          assertBool (T.unpack refined) ("f n = suc {! !}" `T.isInfixOf` refined)
+          assertEqual "checked after the edit" (Just False) (after ^? key "outdated" . _Bool)
+          assertEqual "goals" ["ℕ", "ℕ"] (after ^.. key "goals" . values . key "type" . _String)
+    , testCase "checking on load shows implicit arguments at once, without a check" $ session root do
+        sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["checkOn" .= ("load" :: T.Text)]]))
+        liftIO (TIO.writeFile (root </> "OnLoadImplicit.agda") "module OnLoadImplicit where\n\ndata _≡_ {A : Set} (x : A) : A → Set where\n  refl : x ≡ x\n\npostulate\n  N : Set\n  n : N\n\np : n ≡ n\np = {! !}\n")
+        doc <- openDoc "OnLoadImplicit.agda" agda
+        _ <- run doc (Position 0 0) "load" []
+        text <- documentContents doc
+        hidden <- run doc (positionOf "{! !}" text) "goalType" []
+        sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["printing" .= J.object ["show-implicit" .= True]]]))
+        shown <- run doc (positionOf "{! !}" text) "goalType" []
+        state <- goals doc (Position 0 0)
+        liftIO do
+          assertBool (rendered hidden) (not ("{N}" `isInfixOf` rendered hidden))
+          assertBool (rendered shown) ("{N}" `isInfixOf` rendered shown)
+          assertEqual "not checked again" (Just False) (state ^? key "checking" . _Bool)
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

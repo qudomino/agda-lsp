@@ -62,6 +62,17 @@ saved before the check, as Agda's own abort does; the interface file of a
 module checked with unsaved text is put back however the check ends. Load and
 goal commands wait for the document's check instead of starting their own.
 
+With `agda-lsp.checkOn` set to `load`, only Load starts a check, and a goal
+command that edits the text starts one once its edit has reached the
+server, as the Emacs mode reloads after a case split. Opening, editing,
+saving and changes on disk or to Agda's arguments start none. Commands run
+on Agda's state from the last check, with the snapshot moved onto the
+current text, which also carries its diagnostics through edits; the
+`{! !}` that replaces a `?` after a check is followed onto that hole. The
+implicit and irrelevant arguments shown are set in that state, by Agda's
+`ShowImplicitArgs` and `ShowIrrelevantArgs`, before each piece of work on
+it; the other printing options take effect at the next check.
+
 Other work on the Agda session (the panel's goal and goal list, name lookups,
 and the hover's type probe) runs as the latest job of its kind: a newer job of
 the same kind, a scheduled check, an abort or closing the document cancels it,

@@ -68,7 +68,7 @@ assert.equal(goalMode(), "simplified", "the goal view names its normalisation");
 assert.deepEqual([...body.querySelectorAll("li.goal")].map((li) => [...li.children].map((c) => c.textContent)), [["?1", ":", "B", "5"]], "the list shows only the other goals, each with its line");
 assert.match(body.querySelector("li.goal .type span")?.getAttribute("style") ?? "", /#91d68b/, "in the theme's colours");
 assert.equal((body.textContent.match(/Unknown warning flag/g) ?? []).length, 1, "a warning reported twice is shown once");
-post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Goal type and context", goal: 0, edited: false, rewrite: "Normalised", responses: [{ kind: "DisplayInfo", rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" asked for")] } }] } });
+post({ kind: "display", uri: "file:///x/Two.agda", display: { kind: "Responses", command: "Goal type and context", goal: 0, edited: false, rewrite: "Normalised", responses: [{ kind: "DisplayInfo", info: { kind: "GoalSpecific", goalInfo: { kind: "GoalType" } }, rendered: { title: "Goal type etc.", segments: [seg("Goal:", { role: "label" }), seg(" asked for")] } }] } });
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(body.textContent.includes("asked for") && !body.textContent.includes("automatic"), "the goal command's answer replaces the goal view");
 assert.equal((body.textContent.match(/asked for/g) ?? []).length, 1, "and is not shown a second time");

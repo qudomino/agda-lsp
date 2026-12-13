@@ -1386,7 +1386,7 @@ runCommand srv uri pos r = do
                         answer <- liftIO newEmptyMVar
                         applyEdits uri (snapVersion s) ti (csTitle spec) edits (liftIO . putMVar answer)
                         liftIO (takeMVar answer)
-                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
+                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "name" .= reqCommand r, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
       g : _ -> Just g

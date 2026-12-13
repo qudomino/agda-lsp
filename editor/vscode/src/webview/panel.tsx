@@ -36,7 +36,7 @@ interface AgdaResponse {
   rendered?: Rendered;
   message?: string;
   solution?: string;
-  info?: { kind?: string };
+  info?: { kind?: string; goalInfo?: { kind?: string } };
 }
 
 interface Goal {
@@ -95,11 +95,12 @@ type Display =
   | { kind: "Loaded"; loaded: boolean }
   | { kind: "Responses"; command: string; goal?: number | null; responses: AgdaResponse[]; edited: boolean; rewrite?: string; computeMode?: string };
 
-const goalDisplays = ["Goal type etc.", "Context", "Current goal"];
+const isGoalDisplay = (r: AgdaResponse) =>
+  r.kind === "DisplayInfo" && (r.info?.kind === "Context" || (r.info?.kind === "GoalSpecific" && ["GoalType", "CurrentGoal"].includes(r.info.goalInfo?.kind ?? "")));
 
 function goalDisplay(display: Display | undefined): (Display & { kind: "Responses" }) | undefined {
   if (display?.kind !== "Responses" || display.goal === undefined || display.goal === null) return undefined;
-  return display.responses.some((r) => r.rendered && goalDisplays.includes(r.rendered.title)) ? display : undefined;
+  return display.responses.some(isGoalDisplay) ? display : undefined;
 }
 
 interface Style {

@@ -548,8 +548,8 @@ function clientCommand(server: string): string {
 }
 
 function copyHelper(display: unknown): void {
-  const d = display as { command?: string; responses?: { rendered?: { segments?: { text: string }[] } }[] };
-  if (d?.command !== "Helper function type") return;
+  const d = display as { name?: string; responses?: { rendered?: { segments?: { text: string }[] } }[] };
+  if (d?.name !== "helperFunction") return;
   const segments = d.responses?.find((r) => r.rendered)?.rendered?.segments;
   if (!segments) return;
   void vscode.env.clipboard.writeText(segments.map((x) => x.text).join("").trim());

@@ -634,6 +634,22 @@ tests root =
                 assertEqual "contents" ["name: Top\ninclude: .\n"] texts
               other -> assertFailure (show other)
             assertEqual "covered" [] [a ^. L.title | InR a <- none, "Create " `T.isPrefixOf` (a ^. L.title)]
+    , testCase "the action creating a library file reads the module header of a literate file" $ do
+        tmp <- getTemporaryDirectory >>= canonicalizePath
+        let outside = tmp </> "agda-lsp-tests-literate"
+        removePathForcibly outside
+        createDirectoryIfMissing True (outside </> "Top" </> "Sub")
+        TIO.writeFile (outside </> "Top" </> "Sub" </> "Lit.lagda.md") "module structure, in prose\n\n```agda\nmodule Sub.Lit where\n```\n"
+        session root do
+          doc <- openDoc (outside </> "Top" </> "Sub" </> "Lit.lagda.md") (LanguageKind_Custom "lagda-md")
+          prose <- getCodeActions doc (Range (Position 0 0) (Position 0 0))
+          header <- getCodeActions doc (Range (Position 3 0) (Position 3 0))
+          liftIO do
+            let created actions = [getUri (c ^. L.uri) | InR a <- actions, Just w <- [a ^. L.edit], Just changes <- [w ^. L.documentChanges], InR (InL c) <- changes]
+            assertEqual "on the prose" [] (created prose)
+            case created header of
+              [uri] -> assertBool (show uri) ("Top/Top.agda-lib" `T.isSuffixOf` uri)
+              other -> assertFailure (show other)
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
         rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))

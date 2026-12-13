@@ -16,6 +16,10 @@ import Agda.Interaction.Library (AgdaLibFile (..), findLib', getInstalledLibrari
 import Agda.Interaction.Library.Base (LibName (..), LibParseError (..), LibWarning', runLibM)
 import Agda.Interaction.Library.Parse (parseLibFile, runP)
 import Agda.Syntax.Common.Pretty (prettyShow)
+import Agda.Syntax.Concrete qualified as C
+import Agda.Syntax.Parser (runPMIO)
+import Agda.Syntax.Position qualified as P
+import Agda.Utils.FileName (absolute)
 import Agda.Utils.Null (empty)
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Text
@@ -362,6 +366,16 @@ fillLibraryAction uri file ti
 createLibraryAction :: FilePath -> TextIndex -> Range -> IO [CodeAction]
 createLibraryAction file ti (Range (Position from _) (Position to _)) = do
   covered <- anyM hasLibraryFile (ancestors (takeDirectory file))
+  fp <- absolute file
+  (parsed, _) <- runPMIO (Compat.parseModule False (P.mkRangeFile fp Nothing) (T.unpack (indexedText ti)))
+  let declared = [n | Right ((m, _), _) <- [parsed], C.Module _ _ n _ _ <- C.modDecls m]
+      (header, qualifiers) = case declared of
+        n : _ -> (maybe 0 (\p -> fromIntegral (offsetToPosition ti (fromIntegral (P.posPos p)) ^. L.line)) (P.rStart (P.getRange n)), map prettyShow (init (toList (C.qnameParts n))))
+        [] -> (0 :: Int, [])
+      root
+        | not (null qualifiers), reverse qualifiers `isPrefixOf` reverse components = joinPath (take (length components - length qualifiers) components)
+        | otherwise = takeDirectory file
+      name = libraryName (takeFileName root)
   pure
     [ CodeAction ("Create " <> T.pack (takeFileName target) <> " for this project") (Just CodeActionKind_RefactorRewrite) Nothing Nothing Nothing (Just edit) Nothing Nothing
     | not covered
@@ -379,16 +393,7 @@ createLibraryAction file ti (Range (Position from _) (Position to _)) = do
               Nothing
     ]
   where
-    declarations = [(l, ws) | l <- [0 .. lineCount ti - 1], "module" : ws <- [T.words (lineText ti l)], not (" " `T.isPrefixOf` lineText ti l)]
-    (header, moduleName) = case declarations of
-      (l, m : _) : _ -> (l, m)
-      _ -> (0, T.pack (takeBaseName file))
     components = splitDirectories (takeDirectory file)
-    qualifiers = map T.unpack (init (T.splitOn "." moduleName))
-    root
-      | not (null qualifiers), reverse qualifiers `isPrefixOf` reverse components = joinPath (take (length components - length qualifiers) components)
-      | otherwise = takeDirectory file
-    name = libraryName (takeFileName root)
     ancestors dir = let parent = takeDirectory dir in if parent == dir || not (isAbsolute parent) then [dir] else dir : ancestors parent
     hasLibraryFile dir = do
       entries <- either (const []) id <$> (try (listDirectory dir) :: IO (Either IOException [FilePath]))

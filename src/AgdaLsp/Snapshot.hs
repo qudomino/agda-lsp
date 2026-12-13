@@ -292,11 +292,7 @@ takeSnapshot index file version text result printed = do
       setScope inside
       refreshInverseScope
       found <- nameInfos record index modules own wanted
-      let here = moduleText (iTopLevelModuleName iface)
-          writtenAt d = do
-            t <- if dsModule d == here then IM.lookup (dsPos d) tokens else Nothing
-            Just (sliceOffsets ti (tokFrom t) (tokTo t))
-      renamed <- renamedNames record inside [(d, written) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found), Just written <- [writtenAt d]]
+      renamed <- renamedNames record inside (Set.filter (not . (`M.member` found)) wanted)
       syms <- documentSymbols file ti (iModuleName iface) own
       signature <- getSignature
       let checked = HMap.toList (signature ^. sigDefinitions)
@@ -458,21 +454,24 @@ contextType index file ii site name = do
     [] -> pure Nothing
 
 -- | Names whose binding site is not a definition's, such as the new name
---   of a renaming: each is resolved in the scope by the full name written at
---   that site, when the scope has exactly one name for it.
-renamedNames :: Record -> ScopeInfo -> [(DefSite, T.Text)] -> TCM (M.Map DefSite NameInfo)
+--   of a renaming: each is the name in scope with that binding site.
+renamedNames :: Record -> ScopeInfo -> Set.Set DefSite -> TCM (M.Map DefSite NameInfo)
 renamedNames record scope unresolved = do
-  let names = nsNames (everythingInScope scope)
-  found <- forM (M.toList (M.fromList unresolved)) \(site, written) ->
-    case [as | (c, as) <- M.toList names, T.pack (prettyShow c) == written] of
-      [as] | [a] <- F.toList as ->
-        ( do
-            d <- getConstInfo (anameName a)
-            ty <- record =<< prettyTCM (defType d)
-            pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
-        )
-          `catchError` \_ -> pure Nothing
-      _ -> pure Nothing
+  let bindingSite a = do
+        let r = A.nameBindingSite (A.qnameName (anameName a))
+        f <- fileOf r
+        st <- P.rStart r
+        Just (f, fromIntegral (P.posPos st))
+      bySite = M.fromList [(site, a) | as <- M.elems (nsNames (everythingInScope scope)), a <- F.toList as, Just site <- [bindingSite a]]
+  found <- forM (Set.toList unresolved) \site -> case (`M.lookup` bySite) . (,dsPos site) =<< dsFile site of
+    Just a ->
+      ( do
+          d <- getConstInfo (anameName a)
+          ty <- record =<< prettyTCM (defType d)
+          pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
+      )
+        `catchError` \_ -> pure Nothing
+    Nothing -> pure Nothing
   pure (M.fromList (catMaybes found))
 
 -- | The names each module path in scope exports, for completion after

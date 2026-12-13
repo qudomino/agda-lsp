@@ -94,7 +94,7 @@ data Server = Server
   , srvCommands :: TVar (S.Set (Async ()))
   , srvJobs :: TVar (M.Map T.Text (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
-  , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe (T.Text, [J.Value])))
+  , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe Printed))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
   , srvWatching :: TVar Bool
   , srvDeadlines :: TVar (M.Map NormalizedUri UTCTime)
@@ -362,13 +362,13 @@ handlers srv =
                   _ <- runInteractionCommand file (Cmd_metas r)
                   rs <- takeResponses (srvSession srv)
                   (,) <$> encodeDisplayed (srvSites srv) rs <*> goalsPrinted (srvSites srv) rs
-                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int (T.Text, [J.Value]))) of
+                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int Printed)) of
                       Just (Right (v : _, _)) -> Just v
                       _ -> Nothing
                     printed = case outcome of
                       Just (Right (_, m)) -> m
                       _ -> M.empty
-                    retyped = s {snapGoals = [maybe g (\(ty, segments) -> g {goalType = ty, goalRendered = segments}) (M.lookup (goalId g) printed) | g <- snapGoals s]}
+                    retyped = s {snapGoals = [maybe g (\ty -> g {goalType = ty}) (M.lookup (goalId g) printed) | g <- snapGoals s]}
                 respond (Right (goalsResult (Just retyped) info pos state))
               _ -> do
                 info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
@@ -384,7 +384,7 @@ handlers srv =
             snaps <- liftIO (readTVarIO (srvSnapshots srv))
             let known = [n | s <- M.elems snaps, (DefSite dm _ dp, n) <- M.toList (snapNames s), dm == m, dp == off]
             case (known, uriToFilePath uri) of
-              (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= niType n, "kind" .= niKind n]))
+              (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= printedText (niType n), "kind" .= niKind n]))
               ([], Just file) -> do
                 found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt (srvSites srv) m off)))))
                 respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) (fromMaybe (Right Nothing) found)))
@@ -770,12 +770,12 @@ checkText session sites args file version text previous = inDocument session fil
       pure (snap, J.Null)
 
 -- | The goals of a goal list, each printed as Agda prints it there.
-goalsPrinted :: SiteIndex -> [Response] -> CommandM (M.Map Int (T.Text, [J.Value]))
+goalsPrinted :: SiteIndex -> [Response] -> CommandM (M.Map Int Printed)
 goalsPrinted sites rs = lift do
   modules <- moduleFiles
   docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> goalDocs i `catchError` \_ -> pure []
   kinds <- siteKinds sites (map snd docs) `catchError` \_ -> pure M.empty
-  pure (M.fromList [(n, (T.pack (render d), segmentsJSON modules kinds d)) | (n, d) <- docs])
+  pure (M.fromList [(n, Printed (T.pack (render d)) (segmentsJSON modules kinds d)) | (n, d) <- docs])
 
 encodeDisplayed :: SiteIndex -> [Response] -> CommandM [J.Value]
 encodeDisplayed sites rs = lift do
@@ -897,7 +897,7 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
-probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe (T.Text, [J.Value]))
+probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
 probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
   (Just file, Just site) -> do
     let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
@@ -936,9 +936,9 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
 
 data Part = Code [Piece] | Rows [[[Piece]]] | Prose T.Text
 
-data Piece = Plain T.Text | Typed T.Text | Shown T.Text [J.Value] | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
+data Piece = Plain T.Text | Typed Printed | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
-hoverParts :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> Maybe (Range, [Part])
+hoverParts :: Snapshot -> Maybe Printed -> Int -> Maybe (Range, [Part])
 hoverParts s probed off = case goalAt s off of
   Just g ->
     Just
@@ -959,14 +959,14 @@ hoverParts s probed off = case goalAt s off of
           Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
           Nothing -> case tokAspect t of
             Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- (Typed <$> boundType s t) <|> (uncurry Shown <$> probed) -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", ty], Prose "*bound variable*"]
+              | Just ty <- boundType s t <|> probed -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
             Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
             Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
             aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
         parts = nameText <> noteText
     if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
 
-hoverAt :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> Maybe Hover
+hoverAt :: Snapshot -> Maybe Printed -> Int -> Maybe Hover
 hoverAt s probed off = do
   (range, parts) <- hoverParts s probed off
   let markdown = \case
@@ -981,12 +981,11 @@ hoverAt s probed off = do
       indented n = T.intercalate ("\n" <> T.replicate n " ") . T.splitOn "\n"
       pieceText = \case
         Plain t -> t
-        Typed t -> t
-        Shown t _ -> t
+        Typed p -> printedText p
         Named _ _ t -> t
   Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
 
-richHover :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> J.Value
+richHover :: Snapshot -> Maybe Printed -> Int -> J.Value
 richHover s probed off = case hoverParts s probed off of
   Nothing -> J.Null
   Just (range, parts) ->
@@ -1005,8 +1004,8 @@ richHover s probed off = case hoverParts s probed off of
     links m = ((\(file, off) -> (file, off, m)) <$> M.lookup m (snapModuleSites s)) <|> M.lookup m named <|> fileModules (snapModuleFiles s) m
     segments = \case
       Plain t -> [J.object ["text" .= t]]
-      Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
-      Shown _ segs -> segs
+      Typed (Printed t []) -> [J.object ["text" .= t]]
+      Typed p -> printedSegments p
       Named aspect definition t -> nameSegments links aspect definition t
 
 aspectLabel :: Asp.Aspect -> Maybe T.Text
@@ -1194,8 +1193,8 @@ completions ks s current pos =
       , k /= Asp.Bound
       ]
     variables =
-      [ (x, ty) | (from, to, vars) <- snapClauses s, from <= off, off <= to, (x, ty) <- vars ]
-        <> [ (x, ty) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g ]
+      [ (x, printedText ty) | (from, to, vars) <- snapClauses s, from <= off, off <= to, (x, ty) <- vars ]
+        <> [ (x, printedText ty) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g ]
     locals =
       [ (blankItem x) & L.kind ?~ CompletionItemKind_Variable & L.detail ?~ ty | (x, ty) <- M.toList (M.fromList variables) ]
         <> [ (blankItem x) & L.kind ?~ CompletionItemKind_Function | x <- S.toList (S.fromList defined) ]
@@ -1457,7 +1456,7 @@ goalsResult found info pos (checking, outdated) = case found of
   Nothing -> J.object ["goals" .= ([] :: [J.Value]), "current" .= J.Null, "loaded" .= False, "checking" .= checking, "outdated" .= outdated]
   Just s ->
     J.object
-      [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= goalType g, "segments" .= goalRendered g] | g <- snapGoals s]
+      [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= printedText (goalType g), "segments" .= printedSegments (goalType g)] | g <- snapGoals s]
       , "current" .= (goalId <$> (pos >>= goalAt s . positionToOffset (snapText s)))
       , "loaded" .= snapLoaded s
       , "checking" .= checking

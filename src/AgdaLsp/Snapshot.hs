@@ -3,6 +3,8 @@ module AgdaLsp.Snapshot
   , Token (..)
   , DefSite (..)
   , NameInfo (..)
+  , Printed (..)
+  , printedWith
   , Goal (..)
   , Diag (..)
   , Fix (..)
@@ -55,7 +57,6 @@ import Agda.Interaction.BasicOps qualified as B
 import Agda.Interaction.Response (ResponseContextEntry (..))
 import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Data.List (sortOn)
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
@@ -80,7 +81,7 @@ import Control.Monad.State (gets, lift)
 import Data.HashMap.Strict qualified as HMap
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
-import Data.Maybe (catMaybes, isJust, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Agda.TypeChecking.Errors.Names (typeErrorString)
@@ -105,11 +106,15 @@ data Token = Token
   deriving stock (Generic)
   deriving anyclass (NFData)
 
+data Printed = Printed {printedText :: T.Text, printedSegments :: [J.Value]}
+  deriving stock (Generic)
+  deriving anyclass (NFData)
+
 data NameInfo = NameInfo
   { niName :: T.Text
   , niQualified :: T.Text
   , niKind :: T.Text
-  , niType :: T.Text
+  , niType :: Printed
   , niFile :: Maybe FilePath
   }
   deriving stock (Generic)
@@ -119,10 +124,9 @@ data Goal = Goal
   { goalId :: Int
   , goalFrom :: Int
   , goalTo :: Int
-  , goalType :: T.Text
-  , goalRendered :: [J.Value]
-  , goalContext' :: [(T.Text, T.Text)]
-  , goalSites :: [(Int, T.Text)]
+  , goalType :: Printed
+  , goalContext' :: [(T.Text, Printed)]
+  , goalSites :: [(Int, Printed)]
   }
   deriving stock (Generic)
   deriving anyclass (NFData)
@@ -178,10 +182,9 @@ data Snapshot = Snapshot
   , snapSymbols :: [Symbol]
   , snapModuleFiles :: M.Map T.Text FilePath
   , snapImports :: Set.Set FilePath
-  , snapClauses :: [(Int, Int, [(T.Text, T.Text)])]
-  , snapBound :: M.Map Int T.Text
+  , snapClauses :: [(Int, Int, [(T.Text, Printed)])]
+  , snapBound :: M.Map Int Printed
   , snapLastGood :: Bool
-  , snapRendered :: M.Map T.Text [J.Value]
   , snapExported :: Maybe (Set.Set (T.Text, Int))
   , snapDeclarations :: [(Int, Int)]
   , snapIncludeDirs :: [FilePath]
@@ -263,7 +266,7 @@ editInsideGoal version text s = do
 -- | The type of a bound variable, from the binding sites of the clauses'
 --   pattern variables, of the variables in goals' contexts, and of module
 --   parameters.
-boundType :: Snapshot -> Token -> Maybe T.Text
+boundType :: Snapshot -> Token -> Maybe Printed
 boundType s t = case tokDef t of
   Just site | dsFile site == Just (snapFile s) -> M.lookup (dsPos site) (snapBound s)
   _ -> Nothing
@@ -273,7 +276,7 @@ goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, 
   g : _ -> Just g
   [] -> Nothing
 
-takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> M.Map Int (T.Text, [J.Value]) -> CommandM Snapshot
+takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> M.Map Int Printed -> CommandM Snapshot
 takeSnapshot index file version text result printed = do
   ips <- gets theInteractionPoints
   lift do
@@ -286,11 +289,7 @@ takeSnapshot index file version text result printed = do
     checked <- getSignature
     let signature = if HMap.null (checked ^. sigDefinitions) then iSignature iface else checked
         own = [(q, d) | (q, d) <- HMap.toList (signature ^. sigDefinitions), not (defCopy d)]
-    recorded <- liftIO (newIORef M.empty)
-    let record doc = do
-          let txt = T.pack (render doc)
-          liftIO (modifyIORef' recorded (M.insert txt doc))
-          pure txt
+    let record = printedWith index modules
     (names, symbols, (clauses, declared)) <- localScope do
       setScope inside
       refreshInverseScope
@@ -306,13 +305,10 @@ takeSnapshot index file version text result printed = do
       pure do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
-            (ty, segments) = M.findWithDefault ("", []) n printed
-        Just (Goal n from to ty segments [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
+        Just (Goal n from to (M.findWithDefault (Printed "" []) n printed) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
     warnings <- getAllWarnings AllWarnings
     diags <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList warnings))
     imports <- transitiveImports modules (map fst (iImportedModules iface))
-    docs <- liftIO (readIORef recorded)
-    kinds <- siteKinds index (M.elems docs) `catchError` \_ -> pure M.empty
     includeDirs <- includeDirectories
     pure
       Snapshot
@@ -332,7 +328,6 @@ takeSnapshot index file version text result printed = do
         , snapClauses = [(from, to, vars) | (from, to, vars, _) <- clauses]
         , snapBound = M.fromList (declared <> concat [sites | (_, _, _, sites) <- clauses] <> concatMap goalSites goals)
         , snapLastGood = False
-        , snapRendered = M.map (segmentsJSON modules kinds) docs
         , snapExported = Just (exportedSites (iModuleName iface) inside)
         , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (C.modDecls (srcModule (crSource result)))
         , snapIncludeDirs = includeDirs
@@ -362,11 +357,16 @@ exportedSites top scope = go Set.empty [top]
       m <- P.rangeModule r
       Just (T.pack (prettyShow m), fromIntegral (P.posPos st))
 
-type Record = Doc -> TCM T.Text
+type Record = Doc -> TCM Printed
+
+printedWith :: SiteIndex -> M.Map T.Text FilePath -> Record
+printedWith index modules doc = do
+  kinds <- siteKinds index [doc] `catchError` \_ -> pure M.empty
+  pure (Printed (T.pack (render doc)) (segmentsJSON modules kinds doc))
 
 -- | Each clause's extent and variables, with the types of the pattern
 --   variables bound in its left-hand side by their binding sites.
-clauseVariables :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)], [(Int, T.Text)])]
+clauseVariables :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, Printed)], [(Int, Printed)])]
 clauseVariables record file defs =
   fmap concat . forM defs $ \(_, d) -> case theDef d of
     Function {funClauses = cls} -> fmap catMaybes . forM cls $ \cl ->
@@ -393,21 +393,21 @@ writtenVariables = concatMap (variables . namedArg)
       DefP _ _ ps -> writtenVariables ps
       _ -> []
 
-typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> [Section] -> TCM [(Int, T.Text)]
+typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> [Section] -> TCM [(Int, Printed)]
 typeBinders record file defs sections = do
   inSections <- forM sections \sec -> inTopContext (telescopeBound (_secTelescope sec)) `catchError` \_ -> pure []
   inTypes <- forM defs \(_, d) -> inTopContext (typeBound (defType d)) `catchError` \_ -> pure []
   pure (concat (inSections <> inTypes))
   where
-    typeBound :: Type -> TCM [(Int, T.Text)]
+    typeBound :: Type -> TCM [(Int, Printed)]
     typeBound t = case unEl t of
       Pi dom b -> bound dom b typeBound
       _ -> pure []
-    telescopeBound :: Telescope -> TCM [(Int, T.Text)]
+    telescopeBound :: Telescope -> TCM [(Int, Printed)]
     telescopeBound = \case
       EmptyTel -> pure []
       ExtendTel dom tel -> bound dom tel telescopeBound
-    bound :: Subst a => Dom Type -> Abs a -> (a -> TCM [(Int, T.Text)]) -> TCM [(Int, T.Text)]
+    bound :: Subst a => Dom Type -> Abs a -> (a -> TCM [(Int, Printed)]) -> TCM [(Int, Printed)]
     bound dom rest continue = do
       here <- case domName dom >>= offsetsIn file . P.getRange of
         Just (from, _) -> (\ty -> [(from, ty)]) <$> (record =<< prettyTCM (unDom dom))
@@ -416,7 +416,7 @@ typeBinders record file defs sections = do
       later <- underAbstraction dom rest continue
       pure (here <> inner <> later)
 
-telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, T.Text)]
+telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, Printed)]
 telescopeVariables record = \case
   [] -> pure []
   dom : rest -> do
@@ -427,7 +427,7 @@ telescopeVariables record = \case
 
 -- | A goal's context: each variable's name and type, and its binding site
 --   when it is in this file.
-goalContext :: Record -> FilePath -> InteractionId -> TCM [(T.Text, T.Text, Maybe Int)]
+goalContext :: Record -> FilePath -> InteractionId -> TCM [(T.Text, Printed, Maybe Int)]
 goalContext record file ii =
   ( do
       entries <- B.getResponseContext Simplified ii
@@ -438,21 +438,11 @@ goalContext record file ii =
   )
     `catchError` \_ -> pure []
 
-contextType :: SiteIndex -> FilePath -> InteractionId -> Int -> T.Text -> TCM (Maybe (T.Text, [J.Value]))
+contextType :: SiteIndex -> FilePath -> InteractionId -> Int -> T.Text -> TCM (Maybe Printed)
 contextType index file ii site name = do
-  docs <- liftIO (newIORef M.empty)
-  let record doc = do
-        let txt = T.pack (render doc)
-        liftIO (modifyIORef' docs (M.insert txt doc))
-        pure txt
-  ctx <- goalContext record file ii
-  case [ty | (_, ty, Just at) <- ctx, at == site] <> [ty | (x, ty, _) <- reverse ctx, x == name] of
-    ty : _ -> do
-      doc <- M.lookup ty <$> liftIO (readIORef docs)
-      modules <- moduleFiles
-      kinds <- siteKinds index (maybeToList doc) `catchError` \_ -> pure M.empty
-      pure (Just (ty, maybe [J.object ["text" J..= ty]] (segmentsJSON modules kinds) doc))
-    [] -> pure Nothing
+  modules <- moduleFiles
+  ctx <- goalContext (printedWith index modules) file ii
+  pure (listToMaybe ([ty | (_, ty, Just at) <- ctx, at == site] <> [ty | (x, ty, _) <- reverse ctx, x == name]))
 
 -- | Names whose binding site is not a definition's, such as the new name
 --   of a renaming: each is the name in scope with that binding site.
@@ -541,7 +531,6 @@ failedSnapshot file version text err shown previous = do
       , snapClauses = []
       , snapBound = maybe M.empty snapBound previous
       , snapLastGood = False
-      , snapRendered = maybe M.empty snapRendered previous
       , snapExported = snapExported =<< previous
       , snapDeclarations = maybe [] snapDeclarations previous
       , snapIncludeDirs = if null includeDirs then maybe [] snapIncludeDirs previous else includeDirs
@@ -698,7 +687,7 @@ nameInfos record index modules own wanted = do
       fromOwn = [(site, q, d) | (q, d) <- own, Just site <- [siteOf q], Set.member site wantedSites]
   found <- definitionsAt index wantedSites
   fmap M.fromList . forM (M.elems (M.fromList [(site, (site, q, d)) | (site, q, d) <- found <> fromOwn])) $ \((m, pos), q, d) -> do
-    ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure ""
+    ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure (Printed "" [])
     pure (DefSite m (M.lookup m modules) pos, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
 
 kindOf :: Defn -> T.Text

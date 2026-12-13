@@ -58,7 +58,6 @@ import Agda.Interaction.Response (ResponseContextEntry (..))
 import Agda.Syntax.Abstract.Pretty (prettyATop)
 import Data.List (sortOn)
 import Control.Monad.IO.Class (liftIO)
-import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (Segment, moveSegment, segmentsOf, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)

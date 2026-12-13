@@ -852,6 +852,14 @@ tests root =
         hover <- either (fail . show) pure (r ^. L.result)
         let rows = [[T.concat (cell ^.. values . key "text" . _String) | cell <- row ^.. values] | row <- hover ^.. key "parts" . values . key "rows" . values]
         liftIO $ assertEqual (rendered hover) [["m", ":", "ℕ"]] rows
+    , testCase "hover gives a pattern variable the type of its own argument, not of a later one of the same name" $ session root do
+        liftIO (TIO.writeFile (root </> "SameName.agda") "module SameName where\n\nopen import Nat\n\nf : ℕ → {x : Pair ℕ ℕ} → ℕ\nf x = x\n")
+        (doc, _) <- openChecked "SameName.agda"
+        pattern' <- hoverText <$> getHover doc (Position 5 2)
+        use <- hoverText <$> getHover doc (Position 5 6)
+        liftIO do
+          assertBool (show pattern') ("x : ℕ" `T.isInfixOf` pattern')
+          assertBool (show use) ("x : ℕ" `T.isInfixOf` use)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

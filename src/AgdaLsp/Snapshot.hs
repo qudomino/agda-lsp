@@ -37,7 +37,7 @@ import Agda.Interaction.Imports (CheckResult, Source (..), crInterface, crSource
 import Agda.Syntax.Concrete qualified as C (Module (..))
 import Agda.Syntax.Concrete.Generic (foldDecl)
 import Agda.Syntax.Abstract.Name qualified as A
-import Agda.Syntax.Common (InteractionId (..), NamedArg, unArg)
+import Agda.Syntax.Common (InteractionId (..), NamedArg, namedArg, unArg)
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.Syntax.Common.Pretty (prettyShow, render)
 import Agda.Syntax.Position qualified as P
@@ -60,11 +60,11 @@ import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (segmentsJSON, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
-import Agda.Syntax.Internal (Clause (..), DeBruijnPattern, Dom, Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
+import Agda.Syntax.Internal (Clause (..), DBPatVar (..), DeBruijnPattern, Dom, PatOrigin (..), Pattern' (..), PatternInfo (..), Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
 import Agda.Syntax.Concrete.Name qualified as CN
 import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
 import Agda.Utils.Null (empty)
-import Data.List (nub)
+import Data.List (nub, (!?))
 import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Utils.FileName (absolute)
@@ -297,9 +297,9 @@ takeSnapshot index file version text result printed = do
             Just (sliceOffsets ti (tokFrom t) (tokTo t))
       renamed <- renamedNames record inside [(d, written) | t <- IM.elems tokens, Just d <- [tokDef t], not (M.member d found), Just written <- [writtenAt d]]
       syms <- documentSymbols file ti (iModuleName iface) own
-      cls <- clauseVariables record file ti tokens own
-      params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
       checked <- HMap.toList . (^. sigDefinitions) <$> getSignature
+      cls <- clauseVariables record file checked
+      params <- moduleParameters record file ti tokens (M.toList (iSignature iface ^. sigSections))
       binders <- typeBinders record file checked
       pure (found <> renamed, syms, (cls, binders <> params))
     goals <- fmap catMaybes . forM ips $ \ii -> do
@@ -368,18 +368,32 @@ type Record = Doc -> TCM T.Text
 
 -- | Each clause's extent and variables, with the types of the pattern
 --   variables bound in its left-hand side by their binding sites.
-clauseVariables :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)], [(Int, T.Text)])]
-clauseVariables record file ti tokens defs =
+clauseVariables :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)], [(Int, T.Text)])]
+clauseVariables record file defs =
   fmap concat . forM defs $ \(_, d) -> case theDef d of
     Function {funClauses = cls} -> fmap catMaybes . forM cls $ \cl ->
-      case (offsetsIn file (clauseFullRange cl), offsetsIn file (clauseLHSRange cl)) of
-        (Just (from, to), Just (lhsFrom, lhsTo)) -> do
+      case offsetsIn file (clauseFullRange cl) of
+        Just (from, to) -> do
           vars <- telescopeVariables record (telToList (clauseTel cl)) `catchError` \_ -> pure []
-          let bound = [t | t <- IM.elems (snd (IM.split (lhsFrom - 1) tokens)), tokTo t <= lhsTo, tokHere t, isBound t]
-              sites = [(tokFrom t, ty) | t <- bound, Just ty <- [lookup (sliceOffsets ti (tokFrom t) (tokTo t)) (reverse vars)]]
+          let sites =
+                [ (at, ty)
+                | (x, i) <- writtenVariables (namedClausePats cl)
+                , Just (at, _) <- [offsetsIn file (A.nameBindingSite x)]
+                , Just (_, ty) <- [vars !? (length vars - 1 - i)]
+                ]
           pure (Just (from, to, vars, sites))
-        _ -> pure Nothing
+        Nothing -> pure Nothing
     _ -> pure []
+
+writtenVariables :: [NamedArg DeBruijnPattern] -> [(A.Name, Int)]
+writtenVariables = concatMap (variables . namedArg)
+  where
+    variables = \case
+      VarP (PatternInfo (PatOVar x) _) v -> [(x, dbPatVarIndex v)]
+      IApplyP (PatternInfo (PatOVar x) _) _ _ v -> [(x, dbPatVarIndex v)]
+      ConP _ _ ps -> writtenVariables ps
+      DefP _ _ ps -> writtenVariables ps
+      _ -> []
 
 typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, T.Text)]
 typeBinders record file defs = concat <$> forM defs \(_, d) -> inTopContext (binders (defType d)) `catchError` \_ -> pure []

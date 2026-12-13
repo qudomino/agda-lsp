@@ -1,7 +1,9 @@
--- | Case split in a clause with rewrite equations. Agda turns such a clause
---   into a with-function and splits that function's clause, whose patterns
---   include the with-patterns of the rewriting; the clauses are written here
---   with the clause's own patterns and its rewrite equations instead.
+-- | A workaround for a bug in Agda's case split in a clause with rewrite
+--   equations (https://github.com/agda/agda/issues/513): Agda splits the
+--   with-function that rewriting is checked as, and gives its clauses with
+--   the with-patterns of the rewriting, which are not valid clauses. Here
+--   those patterns are removed and the clause's own rewrite equations are
+--   written instead.
 module AgdaLsp.CaseSplit (rewriteEquations, rewriteClauses) where
 
 import Agda.Interaction.MakeCase (makeCase)

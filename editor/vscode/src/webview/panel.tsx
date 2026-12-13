@@ -419,7 +419,7 @@ function Problems({ goals }: { goals: Goals }) {
     <>
       <h3>Errors and warnings</h3>
       {diagnostics.map((d, i) => (
-        <pre key={i} class={d.severity === "SevError" ? "error" : "warning"}>
+        <pre key={i} class={`problem ${d.severity === "SevError" ? "error" : "warning"}`} title={d.severity === "SevError" ? "Error" : "Warning"}>
           {d.range ? (
             <span class="place link" title="Go to this place" onClick={() => d.range && vscode.postMessage({ kind: "select", range: d.range })}>
               {`${d.range.start.line + 1}:${d.range.start.character + 1}`}

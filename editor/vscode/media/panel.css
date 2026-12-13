@@ -12,7 +12,7 @@ header .settings-toggle:hover, header .settings-toggle.open { color: var(--vscod
 .settings .option { display: flex; align-items: center; gap: 6px; }
 .settings .option input { margin: 0; }
 .settings p { margin: 4px 0 0; font-size: 0.9em; }
-h3 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; font-weight: 600; }
+h3, .heading { font-family: var(--vscode-font-family); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 14px 0 4px; font-weight: 600; }
 select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); }
 .tag { flex: none; display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 0.8em; line-height: 1.5; font-weight: normal; letter-spacing: normal; text-transform: none; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-panel-border); white-space: nowrap; vertical-align: 1px; }
 .tag.error { color: var(--vscode-errorForeground); }
@@ -23,12 +23,15 @@ li.goal { cursor: pointer; display: grid; grid-template-columns: auto auto minma
 ul.goals { display: grid; row-gap: 0; }
 li.goal .line { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
 .place { color: var(--vscode-descriptionForeground); margin-right: 1ch; }
+.problem { margin: 4px 0 8px; padding-left: 8px; border-left: 2px solid var(--severity); }
+.problem.error { --severity: var(--vscode-errorForeground); color: var(--vscode-foreground); }
+.problem.warning { --severity: var(--vscode-editorWarning-foreground); color: var(--vscode-foreground); }
 li.goal:hover { background: var(--vscode-list-hoverBackground); }
 li.current { background: var(--vscode-list-inactiveSelectionBackground); }
 .hole { color: var(--vscode-editorWarning-foreground); }
 .warning { color: var(--vscode-editorWarning-foreground); }
 .error { color: var(--vscode-errorForeground); }
-.heading { display: block; font-family: var(--vscode-font-family); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 8px 0 2px; border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
+.heading { display: block; }
 .name, .link { cursor: pointer; }
 .link:hover { text-decoration: underline; }
 .name:hover { text-decoration: underline; }
@@ -37,6 +40,7 @@ button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .tooltip { position: fixed; z-index: 10; max-width: 90%; padding: 4px 8px; background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground); border: 1px solid var(--vscode-editorHoverWidget-border); font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; pointer-events: none; }
 .table { display: grid; grid-template-columns: fit-content(40%) auto minmax(0, 1fr); column-gap: 1ch; row-gap: 2px; }
 .cell { min-width: 0; }
+.table > .cell:nth-child(3n + 2) { color: var(--vscode-descriptionForeground); }
 h3 .close { float: right; background: none; color: var(--vscode-descriptionForeground); padding: 0 4px; font-size: 1.2em; line-height: 1; }
 h3 .close:hover { color: var(--vscode-foreground); }
 h3 .hole { text-transform: none; }

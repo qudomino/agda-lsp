@@ -18,6 +18,7 @@ module AgdaLsp.Agda.Compat
   , moduleToSource
   , parseModule
   , parseTokens
+  , callOf
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
@@ -48,7 +49,7 @@ import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad qualified as TCM
 import Agda.Interaction.Options.Warnings (WarningName, warningNameToString)
 import Agda.Utils.IORef.Strict qualified as Strict
-import Agda.TypeChecking.Monad (TCState)
+import Agda.TypeChecking.Monad (Call, Closure, TCEnv, TCState)
 import Agda.Interaction.Response (Goals)
 import Agda.Interaction.Base (Interaction, Rewrite)
 import Agda.Interaction.Base qualified as IB
@@ -101,6 +102,9 @@ parseModule mdOnly = parseFile mdOnly moduleParser
 
 parseTokens :: Bool -> RangeFile -> String -> PM (([Token], Attributes), FileType)
 parseTokens mdOnly = parseFile mdOnly tokensParser
+
+callOf :: TCEnv -> Maybe (Closure Call)
+callOf = TCM.envCall
 
 constraintsTakeRewrite :: Bool
 constraintsTakeRewrite = True

@@ -30,7 +30,7 @@ module AgdaLsp.Snapshot
   , contextType
   ) where
 
-import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
+import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), callOf, mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
 import Agda.Syntax.Parser (runPMIO)
 import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
@@ -47,7 +47,7 @@ import Agda.Syntax.Position qualified as P
 import Agda.Syntax.Scope.Base
 import Agda.TypeChecking.Errors (getAllWarningsOfTCErr, prettyError)
 import Agda.TypeChecking.Monad
-import Agda.TypeChecking.Pretty (prettyTCM)
+import Agda.TypeChecking.Pretty (prettyTCM, vcat)
 import Agda.TypeChecking.Pretty.Warning (getAllWarnings)
 import Agda.TypeChecking.Warnings (WhichWarnings (..), classifyWarning)
 import Agda.Utils.FileName (filePath)
@@ -495,7 +495,11 @@ failedSnapshot file version text err shown previous = do
   fp <- liftIO (absolute file)
   lexical <- generateTokenInfoFromSource (P.mkRangeFile fp Nothing) (T.unpack (agdaText text)) `catchError` \_ -> pure mempty
   let tokens = highlighting modules (shown <> lexical)
-  msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure "Agda reported an error that could not be printed"
+  let unprintable = "Agda reported an error that could not be printed"
+  msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure unprintable
+  body <- case err of
+    TypeError _ atError cl -> (T.pack . render <$> withTCState (const atError) (vcat [prettyTCM cl, prettyTCM (callOf (clEnv cl))])) `catchError` \_ -> pure unprintable
+    _ -> pure msg
   warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
   diags <- mapM (warningDiag file (indexText text)) (filter (shownIn file) (Set.toList warnings))
   loaded <- case err of
@@ -512,7 +516,7 @@ failedSnapshot file version text err shown previous = do
       openImports (either (const Nothing) (Just . fst . fst) parsed) (indexText text) x `catchError` \_ -> pure []
     _ -> pure []
   let errDiag = case err of
-        TypeError _ _ cl | not (isNonFatal (clValue cl)) -> (located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)) {diagFixes = fixes}
+        TypeError _ _ cl | not (isNonFatal (clValue cl)) -> (located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) body) {diagFixes = fixes}
         _ -> located file (P.getRange err) SevError Nothing msg
       isNonFatal = \case
         NonFatalErrors {} -> True

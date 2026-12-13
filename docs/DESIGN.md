@@ -216,7 +216,8 @@ and the text in the hole, and turns the responses into edits
 (`Resp_GiveAction`, `Resp_MakeCase` for functions and extended lambdas,
 `Resp_SolveAll`, `Resp_Mimer`) and displays (everything else, encoded with
 `Agda.Interaction.JSONTop`). As in the Emacs mode, the solutions of solve and
-auto are given to their goals, so that Agda decides on parentheses; case split
+auto are given to their goals, so that Agda decides on parentheses, and a
+solution that Agda does not accept is left in its hole; case split
 replaces the clause's left- and right-hand sides, whose range Agda records for
 the interaction point, and keeps its where declarations. Compile reads the file
 from disk, so it refuses unsaved text (the extension saves first), and runs on

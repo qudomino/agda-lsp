@@ -171,11 +171,11 @@ editsOf ti goalOffsets clauseOffsets sent responses = concatMap edit responses
                     Give_NoParen -> inside
                 ]
       Resp_SolveAll sols ->
-        [Edit from to (indented from (parenthesise (T.pack (prettyShow e)))) | (InteractionId n, e) <- sols, n `notElem` given, Just (from, to) <- [goalOffsets n]]
+        [Edit from to (inHole from (T.pack (prettyShow e))) | (InteractionId n, e) <- sols, n `notElem` given, Just (from, to) <- [goalOffsets n]]
       Resp_Mimer (InteractionId n) (Just str)
         | n `notElem` given
         , Just (from, to) <- goalOffsets n ->
-            [Edit from to (indented from (parenthesise (T.pack str)))]
+            [Edit from to (inHole from (T.pack str))]
       Resp_MakeCase (InteractionId n) variant clauses
         | Just (from, to) <- clauseOffsets n -> [replaceClause variant from to (map T.pack clauses)]
       _ -> []
@@ -183,7 +183,7 @@ editsOf ti goalOffsets clauseOffsets sent responses = concatMap edit responses
     text = indexedText ti
     lineStartOf off = off - T.length (T.takeWhileEnd (/= '\n') (sliceOffsets ti 1 off))
 
-    parenthesise e = if T.any isSpace e then "(" <> e <> ")" else e
+    inHole from e = "{! " <> indented (from + 3) e <> " !}"
 
     indented from = T.replace "\n" ("\n" <> T.replicate (from - lineStartOf from + 2) " ")
 

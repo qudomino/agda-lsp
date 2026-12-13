@@ -312,6 +312,17 @@ tests root =
             assertBool (show uri) ("Nat.agda" `T.isSuffixOf` getUri uri)
             assertEqual "position" (positionOf "ℕ : Set" natText) (range ^. L.start)
           other -> liftIO (assertFailure (show other))
+    , testCase "go to definition finds its place in a file that starts with a byte order mark" $ session root do
+        liftIO do
+          BS.writeFile (root </> "Marked.agda") ("\xEF\xBB\xBF" <> TE.encodeUtf8 "module Marked where\n\ndata M : Set where\n  m : M\n")
+          TIO.writeFile (root </> "UsesMarked.agda") "module UsesMarked where\n\nopen import Marked\n\nx : M\nx = m\n"
+        (doc, _) <- openChecked "UsesMarked.agda"
+        defs <- getDefinitions doc (Position 4 4)
+        case defs of
+          InL (Definition (InR [Location uri range])) -> liftIO do
+            assertBool (show uri) ("Marked.agda" `T.isSuffixOf` getUri uri)
+            assertEqual "position" (Position 2 5) (range ^. L.start)
+          other -> liftIO (assertFailure (show other))
     , testCase "a definition in a module with unsaved edits is found in its current text" $ session root do
         (nat, _) <- openChecked "Nat.agda"
         changeDoc nat [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 0 0) (Position 0 0)) Nothing "-- unsaved\n-- lines\n"))]

@@ -3,6 +3,7 @@
 module AgdaLsp.Text
   ( TextIndex
   , agdaText
+  , readSourceText
   , indexText
   , indexedText
   , offsetToPosition
@@ -25,11 +26,13 @@ module AgdaLsp.Text
 import Control.DeepSeq (NFData)
 import Control.Monad ((>=>))
 import GHC.Generics (Generic)
+import Data.ByteString qualified as BS
 import Data.Char (ord)
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Language.LSP.Protocol.Types (Position (..), Range (..))
 
@@ -60,6 +63,11 @@ agdaText = T.map convert . T.replace "\r\n" "\n"
       '\x2028' -> '\n'
       '\x2029' -> '\n'
       c -> c
+
+readSourceText :: FilePath -> IO (Maybe T.Text)
+readSourceText file = do
+  bytes <- BS.readFile file
+  pure (either (const Nothing) Just (TE.decodeUtf8' (fromMaybe bytes (BS.stripPrefix "\xEF\xBB\xBF" bytes))))
 
 indexText :: T.Text -> TextIndex
 indexText t = TextIndex (agdaText t) (V.fromList (map fst ls)) (V.fromList starts) (M.fromList (zip starts [0 ..])) agdaCRLF editorCRLF

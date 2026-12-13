@@ -10,21 +10,20 @@ import AgdaLsp.Agda.Compat (sourceExtensions)
 import AgdaLsp.Agda.Session (ProjectState, Session, importModule, inProject)
 import AgdaLsp.Snapshot (Diag, Snapshot (..), failedSnapshot, highlighting, moduleFiles, shownIn, warningDiag)
 import AgdaLsp.Snapshot qualified as Snapshot
-import AgdaLsp.Text (TextIndex, indexText)
+import AgdaLsp.Text (TextIndex, indexText, readSourceText)
+import Data.Maybe (fromMaybe)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
 import Control.Monad (forM)
 import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
-import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.IntMap.Strict qualified as IM
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 import GHC.Generics (Generic)
 import System.Directory (canonicalizePath, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
@@ -66,7 +65,7 @@ closedModule session project args cache file = do
   known <- M.lookup file <$> readTVarIO cache
   outcome <- inProject session project do
     (Right <$> imported known) `catchError` \err -> do
-      text <- liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)
+      text <- liftIO (fromMaybe "" <$> readSourceText file)
       snap <- failedSnapshot file 0 text err mempty Nothing
       pure (Left (snapText snap, snapDiagnostics snap))
   case outcome of

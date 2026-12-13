@@ -24,7 +24,7 @@ import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
 import Agda.Interaction.Base
 import Agda.Interaction.Command (CommandM)
-import Agda.Interaction.Imports (CheckResult, Source (..), getNonMainModuleInfo, pattern TypeCheck, typeCheckMain)
+import Agda.Interaction.Imports (CheckResult, Source (..), getNonMainModuleInfo, parseSource, pattern TypeCheck, typeCheckMain)
 import Agda.Interaction.FindFile (rootNameModule, toIFile)
 import Agda.Interaction.InteractionTop (independent, runInteraction, sortInteractionPoints)
 import Agda.Interaction.Options
@@ -47,13 +47,12 @@ import Control.Concurrent.STM (newTChanIO, newTVarIO)
 import Control.Exception (IOException, bracket_, finally, onException, try)
 import Control.Monad (mfilter, when)
 import Data.ByteString qualified as BS
-import Data.Text.Encoding qualified as TE
-import AgdaLsp.Text (agdaText)
+import AgdaLsp.Text (agdaText, readSourceText)
 import Control.Monad.Except (catchError)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets, lift, modify, runStateT)
 import Data.IORef
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (isJust)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -228,7 +227,7 @@ checkText :: [String] -> AbsolutePath -> CommandLineOptions -> T.Text -> TCM (To
 checkText args fp opts0 editorText = do
   sf <- srcFromPath fp
   iface <- filePath <$> toIFile sf
-  onDisk <- liftIO (either (const Nothing) (either (const Nothing) (Just . agdaText) . TE.decodeUtf8') <$> (try (BS.readFile (filePath fp)) :: IO (Either IOException BS.ByteString)))
+  onDisk <- liftIO (either (const Nothing) (fmap agdaText) <$> (try (readSourceText (filePath fp)) :: IO (Either IOException (Maybe T.Text))))
   previous <- liftIO (readIfPresent iface)
   let text = agdaText editorText
       restore = when (onDisk /= Just text) (putBack iface previous)
@@ -276,10 +275,11 @@ moduleOptions args opts0 fp src = do
 importModule :: Session -> [String] -> FilePath -> TCM (T.Text, ModuleInfo)
 importModule s args file = do
   fp <- liftIO (absolute file)
-  bytes <- liftIO (BS.readFile file)
-  let text = TE.decodeUtf8Lenient (fromMaybe bytes (BS.stripPrefix (BS.pack [0xEF, 0xBB, 0xBF]) bytes))
   sf <- srcFromPath fp
-  src <- parseSourceText fp sf (agdaText text)
+  read <- liftIO (readSourceText file)
+  (text, src) <- case read of
+    Just text -> (text,) <$> parseSourceText fp sf (agdaText text)
+    Nothing -> ("",) <$> parseSource sf
   moduleOptions args (optionsOnReload (sesFresh s)) fp src
   (text,) <$> getNonMainModuleInfo (srcModuleName src) (Just src)
 

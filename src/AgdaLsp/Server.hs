@@ -59,8 +59,6 @@ import Data.Proxy (Proxy (..))
 import Data.Set qualified as S
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.ByteString qualified as BS
-import Data.Text.Encoding qualified as TE
 import Language.LSP.Protocol.Lens qualified as L
 import Language.LSP.Protocol.Message hiding (Request)
 import Language.LSP.Protocol.Types hiding (Edit)
@@ -475,7 +473,7 @@ checkProject srv uri = case uriToFilePath uri of
   Nothing -> pure (Left "the document is not a file")
   Just file -> do
     vf <- getVirtualFile (toNormalizedUri uri)
-    text <- maybe (liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)) (pure . virtualFileText) vf
+    text <- maybe (liftIO (fromMaybe "" <$> readSourceText file)) (pure . virtualFileText) vf
     (files, open) <- liftIO (projectFiles srv file text)
     let closedFiles = [f | f <- files, M.notMember f open]
         total = max 1 (length closedFiles)
@@ -654,7 +652,7 @@ onLibrary srv uri k other = case libraryFile (toNormalizedUri uri) of
     vf <- getVirtualFile (toNormalizedUri uri)
     inBackground do
       args <- liftIO (readTVarIO (srvArgs srv))
-      text <- maybe (liftIO (TE.decodeUtf8Lenient <$> BS.readFile file)) (pure . virtualFileText) vf
+      text <- maybe (liftIO (fromMaybe "" <$> readSourceText file)) (pure . virtualFileText) vf
       k args file (indexText text)
 
 -- | Publishes the diagnostics of an open library file, after the debounce
@@ -1060,7 +1058,7 @@ siteLocation srv qualified own site = case dsFile site of
     stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
     disk <- liftIO do
       exists <- doesFileExist file
-      if exists then either (const Nothing) (Just . indexText) . TE.decodeUtf8' <$> BS.readFile file else pure Nothing
+      if exists then fmap indexText <$> readSourceText file else pure Nothing
     case vf of
       Nothing -> pure (flip at (dsPos site) <$> disk)
       Just f -> do
@@ -1291,9 +1289,9 @@ solutions rs =
 
 differsFromDisk :: FilePath -> T.Text -> IO Bool
 differsFromDisk file text = do
-  disk <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
+  disk <- try (readSourceText file) :: IO (Either IOException (Maybe T.Text))
   pure case disk of
-    Right bytes | Right t <- TE.decodeUtf8' bytes -> agdaText t /= text
+    Right (Just t) -> agdaText t /= text
     _ -> True
 
 data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int)) (M.Map Int T.Text)

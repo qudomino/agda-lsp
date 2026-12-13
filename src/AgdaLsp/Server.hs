@@ -94,7 +94,7 @@ data Server = Server
   , srvCommands :: TVar (S.Set (Async ()))
   , srvJobs :: TVar (M.Map T.Text (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
-  , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe T.Text))
+  , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe (T.Text, [J.Value])))
   , srvGood :: TVar (M.Map NormalizedUri Snapshot)
   , srvWatching :: TVar Bool
   , srvDeadlines :: TVar (M.Map NormalizedUri UTCTime)
@@ -904,7 +904,7 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
-probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe T.Text)
+probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe (T.Text, [J.Value]))
 probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
   (Just file, Just site) -> do
     let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
@@ -926,11 +926,7 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
                   ip <- lookupInteractionPoint ii
                   pure [ii | Just (from, _) <- [offsetsIn file (ipRange ip)], from == tokFrom u]
                 case hits of
-                  ii : _ -> do
-                    ctx <- goalContext plainly file ii
-                    pure case [ty | (_, ty, Just at) <- ctx, at == dsPos site] of
-                      ty : _ -> Just ty
-                      [] -> lookup name (reverse [(x, ty) | (x, ty, _) <- ctx])
+                  ii : _ -> contextType (srvSites srv) file ii (dsPos site) name
                   [] -> pure Nothing
           case r of
             Right _ -> typeAt
@@ -947,9 +943,9 @@ probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
 
 data Part = Code [Piece] | Prose T.Text
 
-data Piece = Plain T.Text | Typed T.Text | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
+data Piece = Plain T.Text | Typed T.Text | Shown T.Text [J.Value] | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
-hoverParts :: Snapshot -> Maybe T.Text -> Int -> Maybe (Range, [Part])
+hoverParts :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> Maybe (Range, [Part])
 hoverParts s probed off = case goalAt s off of
   Just g ->
     Just
@@ -970,14 +966,14 @@ hoverParts s probed off = case goalAt s off of
           Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
           Nothing -> case tokAspect t of
             Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- maybe probed Just (boundType s t) -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
+              | Just ty <- (Typed <$> boundType s t) <|> (uncurry Shown <$> probed) -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", ty], Prose "*bound variable*"]
             Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
             Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
             aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
         parts = nameText <> noteText
     if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
 
-hoverAt :: Snapshot -> Maybe T.Text -> Int -> Maybe Hover
+hoverAt :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> Maybe Hover
 hoverAt s probed off = do
   (range, parts) <- hoverParts s probed off
   let markdown = \case
@@ -986,10 +982,11 @@ hoverAt s probed off = do
       pieceText = \case
         Plain t -> t
         Typed t -> t
+        Shown t _ -> t
         Named _ _ t -> t
   Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
 
-richHover :: Snapshot -> Maybe T.Text -> Int -> J.Value
+richHover :: Snapshot -> Maybe (T.Text, [J.Value]) -> Int -> J.Value
 richHover s probed off = case hoverParts s probed off of
   Nothing -> J.Null
   Just (range, parts) ->
@@ -1008,6 +1005,7 @@ richHover s probed off = case hoverParts s probed off of
     segments = \case
       Plain t -> [J.object ["text" .= t]]
       Typed t -> M.findWithDefault [J.object ["text" .= t]] t (snapRendered s)
+      Shown _ segs -> segs
       Named aspect definition t -> nameSegments links aspect definition t
 
 aspectLabel :: Asp.Aspect -> Maybe T.Text

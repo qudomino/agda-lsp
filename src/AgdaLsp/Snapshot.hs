@@ -25,7 +25,7 @@ module AgdaLsp.Snapshot
   , editInsideGoal
   , withLastGood
   , goalContext
-  , plainly
+  , contextType
   ) where
 
 import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), moduleToSource, refreshInverseScope, warningNameString)
@@ -365,9 +365,6 @@ exportedSites top scope = go Set.empty [top]
 
 type Record = Doc -> TCM T.Text
 
-plainly :: Record
-plainly = pure . T.pack . render
-
 -- | Each clause's extent and variables, with the types of the pattern
 --   variables bound in its left-hand side by their binding sites.
 clauseVariables :: Record -> FilePath -> TextIndex -> IM.IntMap Token -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, T.Text)], [(Int, T.Text)])]
@@ -437,6 +434,22 @@ goalContext record file ii =
         (T.pack (prettyShow (respReifName e)),,site) <$> record ty
   )
     `catchError` \_ -> pure []
+
+contextType :: SiteIndex -> FilePath -> InteractionId -> Int -> T.Text -> TCM (Maybe (T.Text, [J.Value]))
+contextType index file ii site name = do
+  docs <- liftIO (newIORef M.empty)
+  let record doc = do
+        let txt = T.pack (render doc)
+        liftIO (modifyIORef' docs (M.insert txt doc))
+        pure txt
+  ctx <- goalContext record file ii
+  case [ty | (_, ty, Just at) <- ctx, at == site] <> [ty | (x, ty, _) <- reverse ctx, x == name] of
+    ty : _ -> do
+      doc <- M.lookup ty <$> liftIO (readIORef docs)
+      modules <- moduleFiles
+      kinds <- siteKinds index (maybeToList doc) `catchError` \_ -> pure M.empty
+      pure (Just (ty, maybe [J.object ["text" J..= ty]] (segmentsJSON modules kinds) doc))
+    [] -> pure Nothing
 
 -- | Names whose binding site is not a definition's, such as the new name
 --   of a renaming: each is resolved in the scope by the full name written at

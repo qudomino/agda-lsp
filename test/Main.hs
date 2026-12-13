@@ -838,6 +838,13 @@ tests root =
         (doc, _) <- openChecked "RewriteProbe.agda"
         h <- getHover doc (Position 5 18)
         liftIO $ assertBool (show (hoverText h)) ("a : ℕ" `T.isInfixOf` hoverText h)
+    , testCase "agda/hover colours the type of a lambda-bound variable" $ session root do
+        (doc, _) <- openChecked "Outline.agda"
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "k → suc k" text])
+        hover <- either (fail . show) pure (r ^. L.result)
+        let segs = hover ^.. key "parts" . values . key "code" . values
+        liftIO $ assertBool (rendered hover) (any (\x -> x ^? key "text" . _String == Just "ℕ" && x ^? key "type" . _String == Just "type") segs)
     , testCase "hover shows the type of a bound variable" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         text <- documentContents doc

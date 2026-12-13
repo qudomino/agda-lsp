@@ -22,7 +22,7 @@ import Agda.TypeChecking.Monad (IPClause (..), InteractionPoint (..), TCErr (Typ
 import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
-import AgdaLsp.Render (Block (..), blockDocs, displayDoc, fileModules, goalDocs, nameAt, nameSegments, segmentsJSON, siteKinds)
+import AgdaLsp.Render (Block (..), Segment, blockDocs, displayDoc, fileModules, goalDocs, moveSegment, nameAt, nameSegments, plainSegment, segmentsOf, siteKinds, tableSegment)
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
@@ -357,11 +357,12 @@ handlers srv =
             let state = (checking, maybe True (\s -> maybe False (snapVersion s <) version) stored)
             case (found, rw, uriToFilePath uri) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
+                adjust <- stateMove srv (toNormalizedUri uri) file
                 outcome <- liftIO . latest srv "goals" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
                   rs <- takeResponses (srvSession srv)
-                  (,) <$> encodeDisplayed (srvSites srv) rs <*> goalsPrinted (srvSites srv) rs
+                  (,) <$> encodeDisplayed (srvSites srv) adjust rs <*> goalsPrinted (srvSites srv) adjust rs
                 let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int Printed)) of
                       Just (Right (v : _, _)) -> Just v
                       _ -> Nothing
@@ -757,8 +758,8 @@ checkText session sites args file version text previous = inDocument session fil
       _ <- takeResponses session
       _ <- runInteractionCommand file (Cmd_metas Simplified)
       rs <- takeResponses session
-      encoded <- encodeDisplayed sites rs
-      printed <- goalsPrinted sites rs
+      encoded <- encodeDisplayed sites id rs
+      printed <- goalsPrinted sites id rs
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
@@ -770,15 +771,15 @@ checkText session sites args file version text previous = inDocument session fil
       pure (snap, J.Null)
 
 -- | The goals of a goal list, each printed as Agda prints it there.
-goalsPrinted :: SiteIndex -> [Response] -> CommandM (M.Map Int Printed)
-goalsPrinted sites rs = lift do
+goalsPrinted :: SiteIndex -> (Segment -> Segment) -> [Response] -> CommandM (M.Map Int Printed)
+goalsPrinted sites adjust rs = lift do
   modules <- moduleFiles
   docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> goalDocs i `catchError` \_ -> pure []
   kinds <- siteKinds sites (map snd docs) `catchError` \_ -> pure M.empty
-  pure (M.fromList [(n, Printed (T.pack (render d)) (segmentsJSON modules kinds d)) | (n, d) <- docs])
+  pure (M.fromList [(n, Printed (T.pack (render d)) (map adjust (segmentsOf modules kinds d))) | (n, d) <- docs])
 
-encodeDisplayed :: SiteIndex -> [Response] -> CommandM [J.Value]
-encodeDisplayed sites rs = lift do
+encodeDisplayed :: SiteIndex -> (Segment -> Segment) -> [Response] -> CommandM [J.Value]
+encodeDisplayed sites adjust rs = lift do
   modules <- moduleFiles
   forM (filter displayed rs) \r -> do
     v <- encodeTCM r
@@ -789,9 +790,9 @@ encodeDisplayed sites rs = lift do
           Just (title, blocks) -> do
             kinds <- siteKinds sites (blockDocs blocks)
             let segments = \case
-                  Flow doc -> segmentsJSON modules kinds doc
-                  Table rows -> [J.object ["text" .= ("" :: T.Text), "table" .= [[segmentsJSON modules kinds name, segmentsJSON modules kinds separator, segmentsJSON modules kinds rest] | (name, separator, rest) <- rows]]]
-            pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= concatMap segments blocks]) o))
+                  Flow doc -> segmentsOf modules kinds doc
+                  Table rows -> [tableSegment [[segmentsOf modules kinds name, segmentsOf modules kinds separator, segmentsOf modules kinds rest] | (name, separator, rest) <- rows]]
+            pure (J.Object (KM.insert "rendered" (J.object ["title" .= title, "segments" .= map adjust (concatMap segments blocks)]) o))
           Nothing -> pure v
       _ -> pure v
   where
@@ -886,6 +887,20 @@ moveSince srv nuri version text s = do
         e <- edits
         if consistent e then chain (snapVersion s) (dropWhile (\(a, _, _) -> a /= snapVersion s) (reverse (edMoves e))) else Nothing
   pure (fromMaybe (fst (remapping (indexedText (snapText s)) (agdaText text))) tracked)
+
+stateMove :: Server -> NormalizedUri -> FilePath -> Lsp (Segment -> Segment)
+stateMove srv nuri file = do
+  vf <- getVirtualFile nuri
+  stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
+  good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
+  let checked = case stored of
+        Just s | snapLoaded s -> Just s
+        _ -> good
+  case (vf, checked) of
+    (Just f, Just s) | snapVersion s < virtualFileVersion f -> do
+      move <- liftIO (moveSince srv nuri (virtualFileVersion f) (virtualFileText f) s)
+      pure (moveSegment file (moveStart move))
+    _ -> pure id
 
 anySnapshot :: Server -> Uri -> (Maybe Snapshot -> Lsp ()) -> Lsp ()
 anySnapshot srv uri k = do
@@ -1003,8 +1018,8 @@ richHover s probed off = case hoverParts s probed off of
     named = M.fromListWith (\_ a -> a) [(niQualified n, (file, dsPos d, dsModule d)) | (d, n) <- M.toList (snapNames s), Just file <- [niFile n <|> dsFile d]]
     links m = ((\(file, off) -> (file, off, m)) <$> M.lookup m (snapModuleSites s)) <|> M.lookup m named <|> fileModules (snapModuleFiles s) m
     segments = \case
-      Plain t -> [J.object ["text" .= t]]
-      Typed (Printed t []) -> [J.object ["text" .= t]]
+      Plain t -> [plainSegment t]
+      Typed (Printed t []) -> [plainSegment t]
       Typed p -> printedSegments p
       Named aspect definition t -> nameSegments links aspect definition t
 
@@ -1340,6 +1355,7 @@ runCommand srv uri pos r = do
                   toCurrent <- case checkedText of
                     Just g | snapVersion g /= snapVersion s -> liftIO (moveRange <$> moveSince srv nuri (snapVersion s) (indexedText ti) g)
                     _ -> pure Just
+                  adjust <- stateMove srv nuri file
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
@@ -1352,7 +1368,7 @@ runCommand srv uri pos r = do
                       Right cmd -> do
                         ran <- isolated (runInteractionCommand file cmd)
                         rs <- takeResponses (srvSession srv)
-                        encoded <- encodeDisplayed (srvSites srv) rs
+                        encoded <- encodeDisplayed (srvSites srv) adjust rs
                         given <- forM (solutions rs) \(n, e) -> do
                           ip <- lift (lookupInteractionPoint (InteractionId n))
                           _ <- runInteractionCommand file (Cmd_give WithoutForce (InteractionId n) (ipRange ip) (T.unpack e))
@@ -1479,12 +1495,13 @@ goalDetails srv uri pos rw = do
     (Just s, Just file)
       | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do
+          adjust <- stateMove srv (toNormalizedUri uri) file
           outcome <- liftIO . fmap (fromMaybe (Left (toException AsyncCancelled))) . latest srv "goal" . synchronous . (if snapLoaded s then inDocument else inLastGoodState) (srvSession srv) file $ do
             _ <- takeResponses (srvSession srv)
             let ii = InteractionId (goalId g)
             range <- lift (ipRange <$> lookupInteractionPoint ii)
             _ <- runInteractionCommand file (Cmd_goal_type_context rw ii range "")
-            encodeDisplayed (srvSites srv) =<< takeResponses (srvSession srv)
+            encodeDisplayed (srvSites srv) adjust =<< takeResponses (srvSession srv)
           pure case outcome of
             Left (e :: SomeException) -> J.object ["goal" .= goalId g, "error" .= displayException e]
             Right encoded -> J.object ["goal" .= goalId g, "responses" .= encoded, "rewrite" .= show rw]

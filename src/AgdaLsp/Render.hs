@@ -1,4 +1,4 @@
-module AgdaLsp.Render (Block (..), ModuleLinks, blockDocs, displayDoc, fileModules, goalDocs, segmentsJSON, nameSegments, siteKinds, nameAt) where
+module AgdaLsp.Render (Block (..), ModuleLinks, Segment, blockDocs, displayDoc, fileModules, goalDocs, moveSegment, plainSegment, segmentsOf, nameSegments, siteKinds, tableSegment, nameAt) where
 
 import Prelude hiding (null)
 
@@ -36,6 +36,8 @@ import Data.Maybe (catMaybes, isJust, listToMaybe, maybeToList)
 import Data.Set qualified as S
 import Agda.Syntax.Internal (ConHead (..))
 import Data.Text qualified as T
+import Control.DeepSeq (NFData)
+import GHC.Generics (Generic)
 
 -- | Rows of a name, the separator after it (@:@ or @=@), and its type or value.
 data Block = Flow Doc | Table [(Doc, Doc, Doc)]
@@ -234,16 +236,52 @@ annotatedText doc = reverse (snd (execState (P.renderDecoratedM open close piece
     piece "" = pure ()
     piece t = modify \(stack, out) -> (stack, (T.pack t, listToMaybe (catMaybes stack)) : out)
 
-segmentsJSON :: M.Map T.Text FilePath -> M.Map (T.Text, Int) Asp.NameKind -> Doc -> [J.Value]
-segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
+data Segment = Segment
+  { segText :: T.Text
+  , segType :: Maybe J.Value
+  , segModifiers :: [T.Text]
+  , segRole :: Maybe T.Text
+  , segTable :: [[[Segment]]]
+  , segDefinition :: Maybe (FilePath, Int, T.Text)
+  }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
+
+instance J.ToJSON Segment where
+  toJSON g =
+    J.object $
+      ["text" .= segText g]
+        <> ["type" .= ty | Just ty <- [segType g]]
+        <> ["modifiers" .= segModifiers g | not (null (segModifiers g))]
+        <> ["role" .= r | Just r <- [segRole g]]
+        <> ["table" .= segTable g | not (null (segTable g))]
+        <> ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [segDefinition g]]
+
+plainSegment :: T.Text -> Segment
+plainSegment t = Segment t Nothing [] Nothing [] Nothing
+
+tableSegment :: [[[Segment]]] -> Segment
+tableSegment rows = (plainSegment "") {segTable = rows}
+
+moveSegment :: FilePath -> (Int -> Maybe Int) -> Segment -> Segment
+moveSegment file move g =
+  g
+    { segTable = map (map (map (moveSegment file move))) (segTable g)
+    , segDefinition = case segDefinition g of
+        Just (f, offset, m) | f == file, Just moved <- move offset -> Just (f, moved, m)
+        other -> other
+    }
+
+segmentsOf :: M.Map T.Text FilePath -> M.Map (T.Text, Int) Asp.NameKind -> Doc -> [Segment]
+segmentsOf modules kinds doc = concatMap segment (merge (annotatedText doc))
   where
     merge = \case
       (t1, a1) : (t2, a2) : rest | a1 == a2 -> merge ((t1 <> t2, a1) : rest)
       x : rest -> x : merge rest
       [] -> []
-    segment (t, Nothing) = [J.object ["text" .= t]]
+    segment (t, Nothing) = [plainSegment t]
     segment (t, Just a0)
-      | Asp.aspect a0 == Just Asp.Markup = [J.object ["text" .= t, "role" .= T.pack (Asp.note a0)]]
+      | Asp.aspect a0 == Just Asp.Markup = [(plainSegment t) {segRole = Just (T.pack (Asp.note a0))}]
     segment (t, Just a0) =
       let a = case (Asp.aspect a0, defSiteKey a0 >>= (`M.lookup` kinds)) of
             (Just (Asp.Name _ op), Just k) -> a0 {Asp.aspect = Just (Asp.Name (Just k) op)}
@@ -252,41 +290,37 @@ segmentsJSON modules kinds doc = concatMap segment (merge (annotatedText doc))
             Just Asp.Name {} | (qualifiers, name) <- qualified (fileModules modules) t -> qualifiers <> [named a name]
             _ -> [named a t]
     named a t =
-      J.object $
-        styled (Asp.aspect a) t
-          <> [ "definition" .= J.object ["file" .= file, "offset" .= Asp.defSitePos d, "module" .= T.pack (prettyShow (Asp.defSiteModule d))]
-             | d <- maybeToList (Asp.definitionSite a)
-             , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
-             ]
+      (styled (Asp.aspect a) t)
+        { segDefinition =
+            listToMaybe
+              [ (file, Asp.defSitePos d, T.pack (prettyShow (Asp.defSiteModule d)))
+              | d <- maybeToList (Asp.definitionSite a)
+              , Just file <- [M.lookup (T.pack (prettyShow (Asp.defSiteModule d))) modules]
+              ]
+        }
 
 type ModuleLinks = T.Text -> Maybe (FilePath, Int, T.Text)
 
 fileModules :: M.Map T.Text FilePath -> ModuleLinks
 fileModules modules m = (\file -> (file, 1, m)) <$> M.lookup m modules
 
-nameSegments :: ModuleLinks -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [J.Value]
+nameSegments :: ModuleLinks -> Maybe Asp.Aspect -> Maybe (FilePath, Int, T.Text) -> T.Text -> [Segment]
 nameSegments links aspect definition t =
   let (qualifiers, name) = qualified links t
-   in qualifiers <> [J.object (styled aspect name <> definitionOf definition)]
+   in qualifiers <> [(styled aspect name) {segDefinition = definition}]
 
-definitionOf :: Maybe (FilePath, Int, T.Text) -> [(J.Key, J.Value)]
-definitionOf definition = ["definition" .= J.object ["file" .= file, "offset" .= offset, "module" .= m] | Just (file, offset, m) <- [definition]]
-
-qualified :: ModuleLinks -> T.Text -> ([J.Value], T.Text)
+qualified :: ModuleLinks -> T.Text -> ([Segment], T.Text)
 qualified links t = case T.splitOn "." t of
   parts@(_ : _ : _) | not (any T.null parts) ->
     let qualifiers = init parts
         resolved = [links (T.intercalate "." (take j parts)) | j <- [1 .. length qualifiers]]
         target i = listToMaybe (catMaybes (drop i resolved)) <|> listToMaybe (reverse (catMaybes (take i resolved)))
-     in ( concat [[J.object (styled moduleAspect m <> definitionOf (target i)), J.object ["text" .= ("." :: T.Text)]] | (i, m) <- zip [0 ..] qualifiers]
+     in ( concat [[(styled moduleAspect m) {segDefinition = target i}, plainSegment "."] | (i, m) <- zip [0 ..] qualifiers]
         , last parts
         )
   _ -> ([], t)
   where
     moduleAspect = Just (Asp.Name (Just Asp.Module) False)
 
-styled :: Maybe Asp.Aspect -> T.Text -> [(J.Key, J.Value)]
-styled aspect t =
-  ["text" .= t]
-    <> ["type" .= ty | Just ty <- [tokenType aspect]]
-    <> ["modifiers" .= ms | let ms = agdaModifiers aspect, not (null ms)]
+styled :: Maybe Asp.Aspect -> T.Text -> Segment
+styled aspect t = (plainSegment t) {segType = J.toJSON <$> tokenType aspect, segModifiers = agdaModifiers aspect}

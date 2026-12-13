@@ -60,7 +60,7 @@ import Data.List (sortOn)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson qualified as J
 import Agda.Syntax.Common.Pretty (Doc)
-import AgdaLsp.Render (segmentsJSON, siteKinds)
+import AgdaLsp.Render (Segment, moveSegment, segmentsOf, siteKinds)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
 import Agda.Syntax.Internal (Abs, Clause (..), DBPatVar (..), DeBruijnPattern, Dom, PatOrigin (..), Pattern' (..), PatternInfo (..), Tele (..), Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
 import Agda.TypeChecking.Substitute.Class (Subst)
@@ -106,7 +106,7 @@ data Token = Token
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-data Printed = Printed {printedText :: T.Text, printedSegments :: [J.Value]}
+data Printed = Printed {printedText :: T.Text, printedSegments :: [Segment]}
   deriving stock (Generic)
   deriving anyclass (NFData)
 
@@ -204,12 +204,16 @@ remapSnapshot move version text s =
     { snapVersion = version
     , snapText = indexText text
     , snapTokens = IM.fromList [(tokFrom t', t') | t <- IM.elems (snapTokens s), Just t' <- [token t]]
-    , snapNames = M.fromList [(site d, n) | (d, n) <- M.toList (snapNames s)]
-    , snapGoals = [g {goalFrom = a, goalTo = b} | g <- snapGoals s, Just (a, b) <- [range (goalFrom g, goalTo g)]]
+    , snapNames = M.fromList [(site d, n {niType = printed (niType n)}) | (d, n) <- M.toList (snapNames s)]
+    , snapGoals =
+        [ g {goalFrom = a, goalTo = b, goalType = printed (goalType g), goalContext' = [(x, printed ty) | (x, ty) <- goalContext' g], goalSites = [(p, printed ty) | (at, ty) <- goalSites g, Just p <- [moveStart move at]]}
+        | g <- snapGoals s
+        , Just (a, b) <- [range (goalFrom g, goalTo g)]
+        ]
     , snapDiagnostics = [d {diagRange = r, diagFixes = mapMaybe fix (diagFixes d)} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
-    , snapClauses = [(a, b, vs) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
-    , snapBound = M.fromList [(a, ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
+    , snapClauses = [(a, b, [(x, printed ty) | (x, ty) <- vs]) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
+    , snapBound = M.fromList [(a, printed ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
     , snapDeclarations = mapMaybe range (snapDeclarations s)
     , snapModuleSites = M.mapMaybe (\(f, off) -> if f == snapFile s then (f,) <$> moveStart move off else Just (f, off)) (snapModuleSites s)
     }
@@ -217,6 +221,7 @@ remapSnapshot move version text s =
     range = moveRange move
     here d = dsFile d == Just (snapFile s)
     site d = if here d then maybe d (\p -> d {dsPos = p}) (moveStart move (dsPos d)) else d
+    printed p = p {printedSegments = map (moveSegment (snapFile s) (moveStart move)) (printedSegments p)}
     token t = do
       (a, b) <- range (tokFrom t, tokTo t)
       Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
@@ -362,7 +367,7 @@ type Record = Doc -> TCM Printed
 printedWith :: SiteIndex -> M.Map T.Text FilePath -> Record
 printedWith index modules doc = do
   kinds <- siteKinds index [doc] `catchError` \_ -> pure M.empty
-  pure (Printed (T.pack (render doc)) (segmentsJSON modules kinds doc))
+  pure (Printed (T.pack (render doc)) (segmentsOf modules kinds doc))
 
 -- | Each clause's extent and variables, with the types of the pattern
 --   variables bound in its left-hand side by their binding sites.

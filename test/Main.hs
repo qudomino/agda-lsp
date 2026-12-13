@@ -300,6 +300,20 @@ tests root =
               Right ss -> [(s ^. L.name, maybe [] (map (^. L.name)) (s ^. L.children)) | s <- ss]
               Left _ -> []
         liftIO $ assertEqual "outline" [("f", ["h"]), ("g", [])] names
+    , testCase "the links of a hover's type follow the text after an edit that fails to check" $ session root do
+        liftIO (TIO.writeFile (root </> "Follow.agda") "module Follow where\n\ndata T : Set where\n  t : T\n\nx : T\nx = t\n")
+        (doc, _) <- openChecked "Follow.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "-- a new line\n"))]
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 8 0) (Position 8 0)) Nothing "y = nope\n"))]
+        _ <- recheck
+        text <- documentContents doc
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "x = t" text])
+        hover <- either (fail . show) pure (r ^. L.result)
+        case [d | x <- hover ^.. key "parts" . values . key "code" . values, x ^? key "text" . _String == Just "T", Just d <- [x ^? key "definition"]] of
+          d : _ -> do
+            located <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) (J.object ["uri" .= (doc ^. L.uri), "file" .= (d ^? key "file" . _String), "module" .= (d ^? key "module" . _String), "offset" .= (d ^? key "offset" . _Integer)])
+            liftIO $ assertEqual (rendered hover) (Just (J.toJSON (positionOf "T : Set" text))) (either (const Nothing) (^? key "range" . key "start") (located ^. L.result))
+          [] -> liftIO (assertFailure (rendered hover))
     , testCase "hover over a hole shows its goal" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

@@ -888,14 +888,13 @@ moveSince srv nuri version text s = do
         if consistent e then chain (snapVersion s) (dropWhile (\(a, _, _) -> a /= snapVersion s) (reverse (edMoves e))) else Nothing
   pure (fromMaybe (fst (remapping (indexedText (snapText s)) (agdaText text))) tracked)
 
+stateSnapshot :: Server -> NormalizedUri -> Lsp (Maybe Snapshot)
+stateSnapshot srv nuri = liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
+
 stateMove :: Server -> NormalizedUri -> FilePath -> Lsp (Segment -> Segment)
 stateMove srv nuri file = do
   vf <- getVirtualFile nuri
-  stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
-  good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
-  let checked = case stored of
-        Just s | snapLoaded s -> Just s
-        _ -> good
+  checked <- stateSnapshot srv nuri
   case (vf, checked) of
     (Just f, Just s) | snapVersion s < virtualFileVersion f -> do
       move <- liftIO (moveSince srv nuri (virtualFileVersion f) (virtualFileText f) s)
@@ -1351,17 +1350,18 @@ runCommand srv uri pos r = do
                 | otherwise -> do
                   let inState = if snapLoaded s then inDocument else inLastGoodState
                       isolated = if compiling then localStateCommandM else id
-                  checkedText <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
+                  checkedText <- stateSnapshot srv nuri
                   toCurrent <- case checkedText of
                     Just g | snapVersion g /= snapVersion s -> liftIO (moveRange <$> moveSince srv nuri (snapVersion s) (indexedText ti) g)
                     _ -> pure Just
                   adjust <- stateMove srv nuri file
+                  let currentRange n ip = maybe (ipRange ip) (rangeAt (ipRange ip) (indexedText ti) . (\g -> (goalFrom g, goalTo g))) (lookupGoal s n)
                   outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
                       Just g -> lift do
                         ip <- lookupInteractionPoint (InteractionId (goalId g))
-                        pure (Just (ipRange ip), clauseOffsets file (ipClause ip) >>= toCurrent)
+                        pure (Just (currentRange (goalId g) ip), clauseOffsets file (ipClause ip) >>= toCurrent)
                       Nothing -> pure (Nothing, Nothing)
                     case interactionFor r file ((,) . goalId <$> goal <*> range) input of
                       Left msg -> pure (Ran (Left msg) [] [] Nothing M.empty)
@@ -1371,7 +1371,7 @@ runCommand srv uri pos r = do
                         encoded <- encodeDisplayed (srvSites srv) adjust rs
                         given <- forM (solutions rs) \(n, e) -> do
                           ip <- lift (lookupInteractionPoint (InteractionId n))
-                          _ <- runInteractionCommand file (Cmd_give WithoutForce (InteractionId n) (ipRange ip) (T.unpack e))
+                          _ <- runInteractionCommand file (Cmd_give WithoutForce (InteractionId n) (currentRange n ip) (T.unpack e))
                           takeResponses (srvSession srv)
                         pure (Ran (if ran then Right () else Left "the document is not loaded") (rs <> concat given) encoded clause (M.fromList (solutions rs)))
                   case outcome of

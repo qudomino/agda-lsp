@@ -22,6 +22,7 @@ module AgdaLsp.Snapshot
   , goalAt
   , boundType
   , offsetsIn
+  , rangeAt
   , importOffset
   , remapSnapshot
   , editInsideGoal
@@ -575,6 +576,13 @@ transitiveImports modules direct = do
 
 moduleText :: TopLevelModuleName -> T.Text
 moduleText = T.pack . prettyShow
+
+rangeAt :: P.Range -> T.Text -> (Int, Int) -> P.Range
+rangeAt like text (from, to) = P.posToRange' (P.rangeFile like) (at from) (at to)
+  where
+    at off =
+      let before = T.take (off - 1) text
+       in P.Pn () (fromIntegral off) (fromIntegral (1 + T.count "\n" before)) (fromIntegral (1 + T.length (T.takeWhileEnd (/= '\n') before)))
 
 offsetsIn :: FilePath -> P.Range -> Maybe (Int, Int)
 offsetsIn file r = do

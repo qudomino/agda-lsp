@@ -28,13 +28,14 @@ module AgdaLsp.Snapshot
   , contextType
   ) where
 
-import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), moduleToSource, refreshInverseScope, warningNameString)
+import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
+import Agda.Syntax.Parser (runPMIO)
 import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Highlighting.Range qualified as HR
 import Agda.Interaction.Imports (CheckResult, Source (..), crInterface, crSource)
-import Agda.Syntax.Concrete qualified as C (Module (..))
+import Agda.Syntax.Concrete qualified as C (Declaration (..), Module (..))
 import Agda.Syntax.Concrete.Generic (foldDecl)
 import Agda.Syntax.Abstract.Name qualified as A
 import Agda.Syntax.Common (InteractionId (..), NamedArg, namedArg, unArg)
@@ -511,7 +512,10 @@ failedSnapshot file version text err shown previous = do
   let failing = maybe Set.empty Set.singleton (mfilter (/= file) (fileOf (P.getRange err)))
   includeDirs <- includeDirectories `catchError` \_ -> pure []
   fixes <- case err of
-    TypeError _ _ cl | NotInScope x <- clValue cl -> openImports (indexText text) x `catchError` \_ -> pure []
+    TypeError _ _ cl | NotInScope x <- clValue cl -> do
+      mdOnly <- mdOnlyAgdaBlocks <$> commandLineOptions
+      (parsed, _) <- liftIO (runPMIO (parseModule mdOnly (P.mkRangeFile fp Nothing) (T.unpack (agdaText text))))
+      openImports (either (const Nothing) (Just . fst . fst) parsed) (indexText text) x `catchError` \_ -> pure []
     _ -> pure []
   let errDiag = case err of
         TypeError _ _ cl | not (isNonFatal (clValue cl)) -> (located file (P.getRange err) SevError (Just (T.pack (typeErrorString (clValue cl)))) (afterHeader msg)) {diagFixes = fixes}
@@ -630,8 +634,8 @@ missingClauses file ti r f pss = do
 -- | For a name that is not in scope, an @open import@ of each module that
 --   Agda has loaded in this session and that exports the name, the modules
 --   that define it first.
-openImports :: TextIndex -> CN.QName -> TCM [Fix]
-openImports ti = \case
+openImports :: Maybe C.Module -> TextIndex -> CN.QName -> TCM [Fix]
+openImports parsed ti = \case
   CN.QName x -> do
     decoded <- getDecodedModules
     visited <- getVisitedModules
@@ -647,32 +651,24 @@ openImports ti = \case
           where
             top = iModuleName iface
         found = nub (map snd (sortOn (\(defines, m) -> (not defines, m)) (concatMap exporting interfaces)))
-    pure case importOffset (indexedText ti) of
+    pure case (`importOffset` indexedText ti) =<< parsed of
       Just at -> [Fix ("Add open import " <> m) [(at, at, "open import " <> m <> "\n")] | m <- take 8 found]
       Nothing -> []
   CN.Qual {} -> pure []
 
--- | Where a new import goes: after the last top-level import and the
---   indented lines that continue it, or else after the module header.
-importOffset :: T.Text -> Maybe Int
-importOffset text = case (lastImport, header) of
-  (Just i, _) -> Just (after (continued i))
-  (Nothing, Just h) -> Just (after h)
-  _ -> Nothing
+-- | Where a new import goes: on the line after the last import of the
+--   module, or else after its header.
+importOffset :: C.Module -> T.Text -> Maybe Int
+importOffset parsed text = case (imports, headers) of
+  (_ : _, _) -> lineAfter <$> P.rEnd (P.getRange (last imports))
+  ([], header : _) -> lineAfter <$> P.rEnd header
+  ([], []) -> Nothing
   where
-    ls = zip [0 :: Int ..] (T.splitOn "\n" text)
-    starts = M.fromList (zip [0 ..] (scanl (\o (_, l) -> o + T.length l + 1) 1 ls))
-    lastImport = case [i | (i, l) <- ls, any (`T.isPrefixOf` l) ["import ", "open import "]] of
-      [] -> Nothing
-      is -> Just (last is)
-    header = case [i | (i, l) <- ls, "module " `T.isPrefixOf` l] of
-      i : _ -> Just i
-      [] -> Nothing
-    continued i = case [j | (j, l) <- drop (i + 1) ls, not (indentedContinuation l)] of
-      j : _ -> j - 1
-      [] -> i
-    indentedContinuation l = not (T.null l) && T.head l `elem` (" \t" :: String)
-    after i = M.findWithDefault (T.length text + 1) (i + 1) starts
+    top = C.modDecls parsed
+    headers = [P.fuseRange name tel | C.Module _ _ name tel _ <- top]
+    imports = [d | d@C.Import {} <- top <> concat [ds | C.Module _ _ _ _ ds <- top]]
+    offset = fromIntegral . P.posPos
+    lineAfter p = maybe (T.length text + 1) (\i -> offset p + i + 1) (T.findIndex (== '\n') (T.drop (offset p - 1) text))
 
 located :: FilePath -> P.Range -> Severity -> Maybe T.Text -> T.Text -> Diag
 located file r sev code body =

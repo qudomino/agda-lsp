@@ -7,6 +7,9 @@ import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
 import AgdaLsp.Keywords (keywordCandidates, keywords, lexedKeywords)
 import AgdaLsp.Snapshot (importOffset)
+import AgdaLsp.Agda.Compat (parseModule)
+import Agda.Syntax.Position (mkRangeFile)
+import Agda.Utils.FileName (absolute)
 import Agda.Interaction.Response qualified as AR
 import Agda.Syntax.Common qualified as AC
 import AgdaLsp.Commands qualified as Commands
@@ -491,9 +494,15 @@ tests root =
         liftIO $ assertEqual "text" "module Uses where\nopen import Nat\n\nx = zero\n" text
         after <- recheck
         liftIO $ assertEqual "no errors" [] after
-    , testCase "a new import goes after the last import and the lines that continue it" $
-        assertEqual "offset" (Just (1 + T.length "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n"))
-          (importOffset "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n\nf = y\n")
+    , testCase "a new import goes after the last import and the lines that continue it" $ do
+        let offsetIn text = do
+              fp <- absolute "/agda-lsp-tests/M.agda"
+              (parsed, _) <- AP.runPMIO (parseModule False (mkRangeFile fp Nothing) (T.unpack text))
+              pure (either (const Nothing) (\((m, _), _) -> importOffset m text) parsed)
+        continued <- offsetIn "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n\nf = y\n"
+        commented <- offsetIn "module M where\n{-\nimport C\n-}\nf : Set₁\nf = Set\n"
+        assertEqual "after the imports" (Just (1 + T.length "module M where\n\nopen import A\n  using (x)\nopen import B using\n  ( y\n  ; z )\n")) continued
+        assertEqual "not after a comment" (Just (1 + T.length "module M where\n")) commented
     , testCase "checking the project reports problems in the modules that are not open" $ do
         dir <- smallProject root "checked"
         TIO.writeFile (dir </> "Broken.agda") "module Broken where\n\nx = y\n"

@@ -116,6 +116,8 @@ from Agda's state are moved onto the current text before they are edited.
   refer to, the binding site, kind and rendered type.
 - **Goals**: every interaction point: range, rendered type, and context
   (names and types), both as written and normalised.
+- **Metas**: every unsolved meta that is not an interaction point: name,
+  range and rendered type.
 - **Variables**: the types of bound variables by their binding sites: pattern
   variables from each clause's telescope, matched to the variables bound in
   its left-hand side (`clauseLHSRange`); module parameters from each

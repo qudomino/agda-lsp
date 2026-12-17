@@ -1,10 +1,10 @@
-module AgdaLsp.Render (Block (..), ModuleLinks, Segment, blockDocs, displayDoc, fileModules, goalDocs, moveSegment, plainSegment, segmentsOf, nameSegments, siteKinds, tableSegment, nameAt) where
+module AgdaLsp.Render (Block (..), ModuleLinks, Segment, blockDocs, displayDoc, fileModules, goalDocs, metaDocs, moveSegment, plainSegment, segmentsOf, nameSegments, siteKinds, tableSegment, nameAt) where
 
 import Prelude hiding (null)
 
 import Agda.Interaction.Base (ComputeMode (..), OutputConstraint_boot (..), OutputForm_boot (..))
 import Agda.Syntax.Internal.Blockers (alwaysUnblock)
-import Agda.Syntax.Position (noRange)
+import Agda.Syntax.Position (Range, noRange)
 import Agda.Interaction.BasicOps qualified as B
 import Agda.Interaction.EmacsTop (explainWhyInScope, prettyTypeOfMeta)
 import AgdaLsp.Agda.Compat (prettyGoals, prettyInferredType, prettyInfoError, prettyNormalForm)
@@ -59,6 +59,27 @@ goalDocs = \case
       _ -> prettyATop o
     pure (interactionId ii, d)
   _ -> pure []
+
+metaDocs :: DisplayInfo -> TCM [(T.Text, Range, Bool, Doc)]
+metaDocs = \case
+  Info_AllGoalsWarnings (_, hidden) _ -> fmap catMaybes . forM hidden $ \o -> forM (named o) \m -> do
+    r <- getMetaRange (nmid m)
+    d <- withMetaId (nmid m) case o of
+      OfType _ t -> prettyATop t
+      _ -> prettyATop o
+    name <- TCP.prettyTCM m
+    pure (T.pack (render name), r, typed o, d)
+  _ -> pure []
+  where
+    named = \case
+      OfType m _ -> Just m
+      JustType m -> Just m
+      JustSort m -> Just m
+      Assign m _ -> Just m
+      _ -> Nothing
+    typed = \case
+      OfType {} -> True
+      _ -> False
 
 -- | 'Agda.Interaction.EmacsTop.lispifyDisplayInfo', which that module does
 --   not export, returning the title and the document instead of Emacs Lisp.

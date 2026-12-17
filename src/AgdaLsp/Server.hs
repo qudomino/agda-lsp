@@ -24,7 +24,7 @@ import Agda.Syntax.Abstract qualified as A
 import AgdaLsp.Agda.Session
 import AgdaLsp.Aspect qualified
 import AgdaLsp.CaseSplit (rewriteClauses, rewriteEquations)
-import AgdaLsp.Render (Block (..), Segment, blockDocs, displayDoc, fileModules, goalDocs, moveSegment, nameAt, nameSegments, plainSegment, segmentsOf, siteKinds, tableSegment)
+import AgdaLsp.Render (Block (..), Segment, blockDocs, displayDoc, fileModules, goalDocs, metaDocs, moveSegment, nameAt, nameSegments, plainSegment, segmentsOf, siteKinds, tableSegment)
 import AgdaLsp.Commands
 import AgdaLsp.Agda.Compat qualified as Compat
 import AgdaLsp.Keywords (keywords)
@@ -368,14 +368,19 @@ handlers srv =
                   _ <- takeResponses (srvSession srv)
                   _ <- runInteractionCommand file (Cmd_metas r)
                   rs <- takeResponses (srvSession srv)
-                  (,) <$> encodeDisplayed (srvSites srv) adjust rs <*> goalsPrinted (srvSites srv) adjust rs
-                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int Printed)) of
-                      Just (Right (v : _, _)) -> Just v
+                  (,,) <$> encodeDisplayed (srvSites srv) adjust rs <*> goalsPrinted (srvSites srv) adjust rs <*> metasPrinted (srvSites srv) adjust file rs
+                let info = case outcome :: Maybe (Either SomeException ([J.Value], M.Map Int Printed, [Meta])) of
+                      Just (Right (v : _, _, _)) -> Just v
                       _ -> Nothing
-                    printed = case outcome of
-                      Just (Right (_, m)) -> m
-                      _ -> M.empty
-                    retyped = s {snapGoals = [maybe g (\ty -> g {goalType = ty}) (M.lookup (goalId g) printed) | g <- snapGoals s]}
+                    (printed, metas) = case outcome of
+                      Just (Right (_, m, ms)) -> (m, M.fromList [(metaName n, n) | n <- ms])
+                      _ -> (M.empty, M.empty)
+                    again m = maybe m (\n -> m {metaTyped = metaTyped n, metaPrinted = metaPrinted n}) (M.lookup (metaName m) metas)
+                    retyped =
+                      s
+                        { snapGoals = [maybe g (\ty -> g {goalType = ty}) (M.lookup (goalId g) printed) | g <- snapGoals s]
+                        , snapMetas = map again (snapMetas s)
+                        }
                 respond (Right (goalsResult (Just retyped) info pos state))
               _ -> do
                 info <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvGoalInfo srv))
@@ -809,10 +814,11 @@ checkText session sites args file version text previous = inDocument session fil
       rs <- takeResponses session
       encoded <- encodeDisplayed sites id rs
       printed <- goalsPrinted sites id rs
+      metas <- metasPrinted sites id file rs
       let info = case encoded of
             v : _ -> v
             [] -> J.Null
-      snap <- takeSnapshot sites file version text result printed
+      snap <- takeSnapshot sites file version text result printed metas
       pure (snap, info)
     Left err -> do
       shown <- takeHighlighting session
@@ -826,6 +832,13 @@ goalsPrinted sites adjust rs = lift do
   docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> goalDocs i `catchError` \_ -> pure []
   kinds <- siteKinds sites (map snd docs) `catchError` \_ -> pure M.empty
   pure (M.fromList [(n, Printed (T.pack (render d)) (map adjust (segmentsOf modules kinds d))) | (n, d) <- docs])
+
+metasPrinted :: SiteIndex -> (Segment -> Segment) -> FilePath -> [Response] -> CommandM [Meta]
+metasPrinted sites adjust file rs = lift do
+  modules <- moduleFiles
+  docs <- concat <$> forM [i | Resp_DisplayInfo i <- rs] \i -> metaDocs i `catchError` \_ -> pure []
+  kinds <- siteKinds sites [d | (_, _, _, d) <- docs] `catchError` \_ -> pure M.empty
+  pure [Meta name (offsetsIn file r) typed (Printed (T.pack (render d)) (map adjust (segmentsOf modules kinds d))) | (name, r, typed, d) <- docs]
 
 encodeDisplayed :: SiteIndex -> (Segment -> Segment) -> [Response] -> CommandM [J.Value]
 encodeDisplayed sites adjust rs = lift do
@@ -1010,24 +1023,42 @@ hoverParts s probed off = case goalAt s off of
           : Code [Typed (goalType g)]
           : [Rows [[[Plain x], [Plain ":"], [Typed ty]] | (x, ty) <- goalContext' g] | not (null (goalContext' g))]
       )
-  Nothing -> do
-    t <- tokenAt s off
-    let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
-        noteText = [Prose (tokNote t) | not (T.null (tokNote t))]
-        linked known = do
-          site <- tokDef t
-          file <- known <|> dsFile site
-          Just (file, dsPos site, dsModule site)
-        nameText = case tokDef t >>= (`M.lookup` snapNames s) of
-          Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
-          Nothing -> case tokAspect t of
-            Just (Asp.Name (Just Asp.Bound) _)
-              | Just ty <- boundType s t <|> probed -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
-            Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
-            Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
-            aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
-        parts = nameText <> noteText
-    if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
+  Nothing -> case (named, metasAt s off) of
+    (Just (range, parts), metas) -> Just (range, parts <> metaParts (map fst metas))
+    (Nothing, metas@((_, (from, to)) : _)) -> Just (rangeOfOffsets (snapText s) from to, metaParts (map fst metas))
+    (Nothing, []) -> Nothing
+  where
+    named = do
+      t <- tokenAt s off
+      let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
+          noteText = [Prose (tokNote t) | not (T.null (tokNote t))]
+          linked known = do
+            site <- tokDef t
+            file <- known <|> dsFile site
+            Just (file, dsPos site, dsModule site)
+          nameText = case tokDef t >>= (`M.lookup` snapNames s) of
+            Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
+            Nothing -> case tokAspect t of
+              Just (Asp.Name (Just Asp.Bound) _)
+                | Just ty <- boundType s t <|> probed -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
+              Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
+              Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
+              aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
+          parts = nameText <> noteText
+      if null parts then Nothing else Just (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t), parts)
+
+metasAt :: Snapshot -> Int -> [(Meta, (Int, Int))]
+metasAt s off = sortOn (\(_, (from, to)) -> to - from) [(m, (from, to)) | m <- snapMetas s, Just (from, to) <- [metaRange m], from <= off, off < max to (from + 1)]
+
+metaParts :: [Meta] -> [Part]
+metaParts = \case
+  [] -> []
+  metas ->
+    Prose (if length metas == 1 then "**Unsolved meta**" else "**Unsolved metas**")
+      : [Rows [[[Plain (metaName m)], [Plain ":"], [Typed (metaPrinted m)]] | m <- typed] | not (null typed)]
+        <> [Code [Typed (metaPrinted m)] | m <- metas, not (metaTyped m)]
+    where
+      typed = filter metaTyped metas
 
 hoverAt :: Snapshot -> Maybe Printed -> Int -> Maybe Hover
 hoverAt s probed off = do
@@ -1545,6 +1576,16 @@ goalsResult found info pos (checking, outdated) = case found of
   Just s ->
     J.object
       [ "goals" .= [J.object ["id" .= goalId g, "range" .= rangeOfOffsets (snapText s) (goalFrom g) (goalTo g), "type" .= printedText (goalType g), "segments" .= printedSegments (goalType g)] | g <- snapGoals s]
+      , "metas"
+          .= [ J.object
+                 [ "name" .= metaName m
+                 , "typed" .= metaTyped m
+                 , "range" .= (uncurry (rangeOfOffsets (snapText s)) <$> metaRange m)
+                 , "type" .= printedText (metaPrinted m)
+                 , "segments" .= printedSegments (metaPrinted m)
+                 ]
+             | m <- snapMetas s
+             ]
       , "current" .= (goalId <$> (pos >>= goalAt s . positionToOffset (snapText s)))
       , "loaded" .= snapLoaded s
       , "checking" .= checking

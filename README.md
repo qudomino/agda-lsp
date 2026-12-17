@@ -22,8 +22,9 @@ panel. See `docs/DESIGN.md` for how it works.
   coverage, dead code, …) and the holes as backgrounds; goal numbers after
   the holes.
 - Hover: the type and kind of names, the type of bound variables (pattern,
-  lambda, let and module parameters), the goal and context of a hole, and
-  for any other token its kind (keyword, pragma, symbol, …).
+  lambda, let and module parameters), the goal and context of a hole, the
+  unsolved metas at the position with their types, and for any other token
+  its kind (keyword, pragma, symbol, …).
 - Quick fixes: adding the clauses that coverage checking finds missing, as
   Agda prints them, each with a hole; for a name that is not in scope,
   opening the import of a module that exports it, among the modules Agda
@@ -49,11 +50,12 @@ panel. See `docs/DESIGN.md` for how it works.
   the first hole of the text they wrote.
 - A goals panel in VS Code: Agda's progress while a file is checked (the
   modules it is checking), the goal under the cursor with its context, all
-  goals, errors and warnings, and the output of the last command, rendered
-  as Agda prints them, in the theme's colours, with names that link to
-  their definition and show their type on hover. Errors, and the locations
-  Agda prints, link to their place in the file. Its settings button chooses
-  the normalisation, the compute mode and how Agda prints terms.
+  goals, the unsolved metas with their types and lines, errors and
+  warnings, and the output of the last command, rendered as Agda prints
+  them, in the theme's colours, with names that link to their definition
+  and show their type on hover. Errors, and the locations Agda prints, link
+  to their place in the file. Its settings button chooses the
+  normalisation, the compute mode and how Agda prints terms.
 - Names in hovers, and each module of a qualified name, link to their
   definition.
 - Library files (`.agda-lib`): highlighting; Agda's errors and warnings in

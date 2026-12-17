@@ -46,8 +46,17 @@ interface Goal {
   segments?: Segment[];
 }
 
+interface Meta {
+  name: string;
+  typed: boolean;
+  range: Range | null;
+  type: string;
+  segments?: Segment[];
+}
+
 interface Goals {
   goals: Goal[];
+  metas?: Meta[];
   current: number | null;
   loaded: boolean;
   checking: boolean;
@@ -410,6 +419,30 @@ function GoalList({ goals, styles, dispatch }: { goals: Goals; styles: Record<st
   );
 }
 
+function MetaList({ goals, styles, dispatch }: { goals: Goals; styles: Record<string, Style>; dispatch: Dispatch }) {
+  const metas = goals.metas ?? [];
+  if (!metas.length) return null;
+  return (
+    <>
+      <h3>Unsolved metas</h3>
+      <ul>
+        {metas.map((m, i) => (
+          <li key={i} class={`goal meta${m.typed ? "" : " untyped"}`} onClick={() => m.range && vscode.postMessage({ kind: "select", range: m.range })}>
+            {m.typed ? <span class="hole">{m.name}</span> : null}
+            {m.typed ? <span class="dim">:</span> : null}
+            <span class="type">{m.segments?.length ? <Segments segments={m.segments} styles={styles} dispatch={dispatch} /> : m.type}</span>
+            {m.range ? (
+              <span class="line" title={`Line ${m.range.start.line + 1}`}>
+                {m.range.start.line + 1}
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function Problems({ goals }: { goals: Goals }) {
   const diagnostics = (goals.diagnostics ?? []).filter(
     (d, i, all) => all.findIndex((e) => e.severity === d.severity && e.message === d.message && JSON.stringify(e.range) === JSON.stringify(d.range)) === i,
@@ -566,6 +599,7 @@ function Panel() {
         <p class="empty">No Agda file.</p>
       )}
       {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
+      {view ? <MetaList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
       {view ? <Problems goals={view.goals} /> : null}
       {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} styles={state.styles} dispatch={dispatch} /> : null}
       {state.tooltip ? (

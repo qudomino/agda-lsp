@@ -6,6 +6,7 @@ module AgdaLsp.Snapshot
   , Printed (..)
   , printedWith
   , Goal (..)
+  , Meta (..)
   , Diag (..)
   , Fix (..)
   , Severity (..)
@@ -132,6 +133,15 @@ data Goal = Goal
   deriving stock (Generic)
   deriving anyclass (NFData)
 
+data Meta = Meta
+  { metaName :: T.Text
+  , metaRange :: Maybe (Int, Int)
+  , metaTyped :: Bool
+  , metaPrinted :: Printed
+  }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
+
 data Severity = SevError | SevWarning | SevInfo
   deriving stock (Eq, Show, Generic)
   deriving anyclass (NFData)
@@ -177,6 +187,7 @@ data Snapshot = Snapshot
   , snapTokens :: IM.IntMap Token
   , snapNames :: M.Map DefSite NameInfo
   , snapGoals :: [Goal]
+  , snapMetas :: [Meta]
   , snapDiagnostics :: [Diag]
   , snapScope :: [Entry]
   , snapQualified :: M.Map T.Text [Entry]
@@ -220,6 +231,7 @@ remapSnapshotWith moveSpan move version text s =
         | g <- snapGoals s
         , Just (a, b) <- [moveSpan (goalFrom g, goalTo g)]
         ]
+    , snapMetas = [m {metaRange = r, metaPrinted = printed (metaPrinted m)} | m <- snapMetas s, Just r <- [traverse range (metaRange m)]]
     , snapDiagnostics = [d {diagRange = r, diagFixes = mapMaybe fix (diagFixes d)} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
     , snapClauses = [(a, b, [(x, printed ty) | (x, ty) <- vs]) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
@@ -246,6 +258,7 @@ withLastGood :: Snapshot -> Snapshot -> Snapshot
 withLastGood good failed =
   failed
     { snapGoals = snapGoals good
+    , snapMetas = snapMetas good
     , snapTokens = IM.union (IM.mapWithKey completed (snapTokens failed)) (IM.filter unclaimed (snapTokens good))
     , snapNames = M.union (snapNames good) (snapNames failed)
     , snapSymbols = snapSymbols good
@@ -291,8 +304,8 @@ goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, 
   g : _ -> Just g
   [] -> Nothing
 
-takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> M.Map Int Printed -> CommandM Snapshot
-takeSnapshot index file version text result printed = do
+takeSnapshot :: SiteIndex -> FilePath -> Int32 -> T.Text -> CheckResult -> M.Map Int Printed -> [Meta] -> CommandM Snapshot
+takeSnapshot index file version text result printed metas = do
   ips <- gets theInteractionPoints
   lift do
     modules <- moduleFiles
@@ -334,6 +347,7 @@ takeSnapshot index file version text result printed = do
         , snapTokens = tokens
         , snapNames = names
         , snapGoals = goals
+        , snapMetas = metas
         , snapDiagnostics = diags
         , snapScope = scopeEntries inside
         , snapQualified = qualifiedEntries inside
@@ -541,6 +555,7 @@ failedSnapshot file version text err shown previous = do
       , snapTokens = tokens
       , snapNames = maybe M.empty snapNames previous
       , snapGoals = []
+      , snapMetas = []
       , snapDiagnostics = errDiag : diags
       , snapScope = maybe [] snapScope previous
       , snapQualified = maybe M.empty snapQualified previous

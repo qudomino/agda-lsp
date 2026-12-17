@@ -57,7 +57,7 @@ main = do
   removePathForcibly agdaDir
   createDirectoryIfMissing True root
   createDirectoryIfMissing True agdaDir
-  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda"] \f -> copyFile (fixtures </> f) (root </> f)
+  forM_ ["fixtures.agda-lib", "Nat.agda", "Goals.agda", "Unicode.agda", "Solve.agda", "Warn.agda", "Importer.agda", "Problems.agda", "Split.agda", "LoadA.agda", "LoadB.agda", "Slow.agda", "Outline.agda", "Norm.agda", "Qualified.agda", "Metas.agda"] \f -> copyFile (fixtures </> f) (root </> f)
   let helper = root </> "installed" </> "helper.agda-lib"
   createDirectoryIfMissing True (root </> "installed" </> "src")
   TIO.writeFile helper "name: helper-1.0\ninclude: src\n"
@@ -388,6 +388,22 @@ tests root =
         text <- documentContents doc
         h <- getHover doc (positionOf "{! m + zero !}" text)
         liftIO $ assertBool (show (hoverText h)) ("ℕ" `T.isInfixOf` hoverText h && "Goal" `T.isInfixOf` hoverText h)
+    , testCase "unsolved metas are listed with their types and places, and shown on hover" $ session root do
+        (doc, _) <- openChecked "Metas.agda"
+        text <- documentContents doc
+        g <- goals doc (Position 0 0)
+        let metas = g ^.. key "metas" . values
+            names = metas ^.. traverse . key "name" . _String
+            hoverAt needle = hoverText <$> getHover doc (positionOf needle text)
+        implicit <- hoverAt "const zero _"
+        underscore <- hoverAt "_\n\nhole"
+        liftIO do
+          assertEqual (rendered g) 2 (length metas)
+          assertEqual "types" (["Set"] <> take 1 names) (metas ^.. traverse . key "type" . _String)
+          assertEqual "places" [Just (positionOf "const zero _" text), Just (positionOf "_\n\nhole" text)] [m ^? key "range" . key "start" >>= J.decode . J.encode | m <- metas]
+          assertEqual "goals" ["ℕ"] (g ^.. key "goals" . values . key "type" . _String)
+          assertBool (show implicit) (all (`T.isInfixOf` implicit) ["const : ", "Unsolved meta", names !! 0 <> " : Set"])
+          assertBool (show underscore) (all (`T.isInfixOf` underscore) ["Unsolved meta", names !! 1 <> " : " <> names !! 0])
     , testCase "go to definition jumps into the defining module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

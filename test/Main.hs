@@ -1022,7 +1022,7 @@ tests root =
         r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= positionOf "k → suc k" text])
         hover <- either (fail . show) pure (r ^. L.result)
         let segs = hover ^.. key "parts" . values . key "code" . values
-        liftIO $ assertBool (rendered hover) (any (\x -> x ^? key "text" . _String == Just "ℕ" && x ^? key "type" . _String == Just "type") segs)
+        liftIO $ assertBool (rendered hover) (any (\x -> x ^? key "text" . _String == Just "ℕ" && (not printedNamesHaveSites || x ^? key "type" . _String == Just "type")) segs)
     , testCase "agda/hover gives a goal's context as rows of a name, a colon and a type" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

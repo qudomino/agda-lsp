@@ -404,6 +404,20 @@ tests root =
           assertEqual "goals" ["ℕ"] (g ^.. key "goals" . values . key "type" . _String)
           assertBool (show implicit) (all (`T.isInfixOf` implicit) ["const : ", "Unsolved meta", names !! 0 <> " : Set"])
           assertBool (show underscore) (all (`T.isInfixOf` underscore) ["Unsolved meta", names !! 1 <> " : " <> names !! 0])
+    , testCase "hover over a hole lists its context in the order of the goal type and context" $ session root do
+        liftIO (TIO.writeFile (root </> "Order.agda") "module Order where\n\nopen import Nat\n\nf : ℕ → Pair ℕ ℕ → ℕ\nf first second = {! !}\n")
+        (doc, _) <- openChecked "Order.agda"
+        text <- documentContents doc
+        let hole = positionOf "{! !}" text
+            cellText cell = T.concat (cell ^.. values . key "text" . _String)
+        r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/hover")) (J.object ["textDocument" .= doc, "position" .= hole])
+        hover <- either (fail . show) pure (r ^. L.result)
+        out <- run doc hole "goalTypeContext" []
+        let hovered = [map cellText (row ^.. values) | row <- hover ^.. key "parts" . values . key "rows" . values]
+            shown = [map cellText (row ^.. values) | row <- out ^.. key "responses" . values . key "rendered" . key "segments" . values . key "table" . values]
+        liftIO do
+          assertEqual (rendered hover) 2 (length hovered)
+          assertEqual (rendered out) shown hovered
     , testCase "go to definition jumps into the defining module" $ session root do
         (doc, _) <- openChecked "Goals.agda"
         text <- documentContents doc

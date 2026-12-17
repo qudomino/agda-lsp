@@ -1021,7 +1021,7 @@ hoverParts s probed off = case goalAt s off of
       ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
       , Prose ("**Goal** ?" <> T.pack (show (goalId g)))
           : Code [Typed (goalType g)]
-          : [Rows [[[Plain x], [Plain ":"], [Typed ty]] | (x, ty) <- goalContext' g] | not (null (goalContext' g))]
+          : [Rows [[[Plain x], [Plain ":"], [Typed ty]] | (x, ty) <- reverse (goalContext' g)] | not (null (goalContext' g))]
       )
   Nothing -> case (named, metasAt s off) of
     (Just (range, parts), metas) -> Just (range, parts <> metaParts (map fst metas))

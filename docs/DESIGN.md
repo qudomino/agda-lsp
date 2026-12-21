@@ -2,8 +2,8 @@
 
 A language server for Agda that links Agda as a library (the 2.9.0 release,
 or a development commit) and type-checks the editor's text inside the server
-process. A VS Code extension in `editor/vscode` starts it and adds a goals
-panel.
+process. A VS Code extension in `editor/vscode` and a Neovim plugin in
+`editor/nvim` start it and add a goals panel.
 
 ## Checking
 
@@ -378,6 +378,31 @@ otherwise the command offers to create one with the version in use.
   first check. Library files are the language `agda-lib`, with a grammar of
   their own for the fields, the values of each and comments.
 
+## Neovim plugin
+
+A Lua plugin on Neovim's LSP client, using the same requests and
+notifications as the VS Code extension. Its modules are under
+`editor/nvim/lua/agda-lsp`:
+
+- `client` starts the server and handles its messages; `versions` and
+  `choose` choose it, by the rules above. Files of one project share a
+  server; a file outside the working directory, such as one of a library,
+  joins a server that is already running for the same Agda. Neovim watches
+  only the project's directory for changes on disk, so the plugin itself
+  reports the saving of other files.
+- `commands` runs the commands, `keys` maps the chords and the prefix, and
+  `goals` moves between goals. An extmark over the text that a command wrote
+  follows it through later edits, and the cursor moves into the first hole in
+  it once the check is done.
+- `panel` holds what the panel shows, by the same rules as the webview;
+  `render` turns the server's segments into lines, highlights and actions,
+  aligning table rows by display width. `hover` uses the same rendering.
+- `decorations` draws the backgrounds and the goal numbers after each check.
+
+The filetypes have the names of the VS Code languages. The syntax files colour
+keywords, comments, strings and pragmas before the first check, inside the
+code blocks of literate files.
+
 ## Tests
 
 `scripts/test.sh [--agda COMMIT]` runs the tests against the release or a
@@ -390,3 +415,9 @@ exception in one request does not stop the server.
 `editor/vscode/test` has headless tests of the panel (happy-dom) and of the
 choice of server (`versions.test.mjs`, with fake `agda` executables), and an
 end-to-end suite (`npm run test:e2e`) that starts a VS Code window.
+
+`editor/nvim/test/run.lua` (`nvim --headless -u NONE -l test/run.lua [NAME]` in
+`editor/nvim`) drives a second Neovim through its RPC interface, with real key
+input, against the installed `agda-lsp` and a copy of the fixtures. It also
+checks that every chord of the VS Code extension runs the same command in
+Neovim, and that both have the same keywords.

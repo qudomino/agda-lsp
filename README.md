@@ -1,8 +1,8 @@
 # agda-lsp
 
 A language server for Agda 2.9.0 that links Agda as a library and type-checks
-the editor's text in its own process, and a VS Code extension with a goals
-panel. See `docs/DESIGN.md` for how it works.
+the editor's text in its own process, with a VS Code extension and a Neovim
+plugin that add a goals panel. See `docs/DESIGN.md` for how it works.
 
 ## Features
 
@@ -48,7 +48,7 @@ panel. See `docs/DESIGN.md` for how it works.
   `{! !}` after a check, as in the Emacs mode. After give, refine,
   elaborate and give, introduce, auto and case split, the cursor moves into
   the first hole of the text they wrote.
-- A goals panel in VS Code: Agda's progress while a file is checked (the
+- A goals panel in VS Code and Neovim: Agda's progress while a file is checked (the
   modules it is checking), the goal under the cursor with its context, all
   goals, the unsolved metas with their types and lines, errors and
   warnings, and the output of the last command, rendered as Agda prints
@@ -80,8 +80,9 @@ cabal test
 
 The first build compiles Agda 2.9.0 as a library, which takes a while.
 
-The VS Code grammar's keywords are those the linked Agda's lexer reads;
-`scripts/grammar.sh` writes them, and a test fails when they differ.
+The keywords of the VS Code grammar and of the Neovim syntax are those the
+linked Agda's lexer reads; `scripts/grammar.sh` writes them, and a test fails
+when they differ.
 
 `scripts/install.sh` builds the server, installs it as `~/.local/bin/agda-lsp`
 and installs the VS Code extension; the extension restarts the server when
@@ -229,6 +230,83 @@ normalisation is asked for. A key binding can pass another one to a command:
 ```json
 { "key": "ctrl+u ctrl+c ctrl+,", "command": "agda-lsp.goalTypeContext", "args": { "rewrite": "Normalised" } }
 ```
+
+## Neovim
+
+`editor/nvim` is a plugin for Neovim 0.11 or later, without dependencies.
+With lazy.nvim:
+
+```lua
+{ dir = "~/git/agda-lsp/editor/nvim", main = "agda-lsp", lazy = false, opts = {} }
+```
+
+It starts the server for `.agda`, literate Agda and `.agda-lib` files, and
+Neovim's own LSP client provides diagnostics, semantic highlighting,
+definitions, references, symbols, rename and completion. The plugin adds the
+goals panel, the commands, the goal numbers and the backgrounds of holes and
+problems.
+
+The keys are those in the table above, in normal and insert mode. The Emacs
+mode's `C-u` is `<leader>u`, pressed up to three times before a chord: for
+example, `<leader>u<leader>u C-c C-,` shows the goal normalised, as
+`C-u C-u C-c C-,` does in the Emacs mode. `C-,`, `C-.`,
+`C-;`, `C-=` and `C-?` need a terminal with the kitty keyboard protocol
+(Ghostty, kitty, WezTerm, foot, …). While these keys are mapped, a `C-c` on its
+own in insert mode takes effect after `timeoutlen`. Neovim takes `C-c` as an
+interrupt when it is busy, as for any mapping that starts with it.
+
+Every command is also `:Agda NAME`, with completion, such as `:Agda makeCase n`
+or `:Agda compile GHC`; `:Agda! give` is give with `C-u`. The commands without
+a key are `panel` (open or close it), `hover`, `settings`, `setComputeMode`,
+`chooseAgda`, `checkProject`, `intro`, `version`, and the `show` and `hide`
+forms of the printing options.
+
+In the panel:
+
+| Key | |
+|---|---|
+| `<CR>`, `gd`, double click | go to the goal, meta, problem, location or definition under the cursor |
+| `K`, `gh` | the type of the name under the cursor |
+| `s` | display settings: normalisation, compute mode, printing options |
+| `x` | dismiss the last command's output |
+| `q` | close the panel, until the next command |
+
+`require("agda-lsp").hover()` shows the server's hover in the colours of the
+semantic highlighting; in it (call it twice to enter it) `<CR>` goes to the
+definition of a name. `require("agda-lsp").status()` is the Agda version in
+use, for a status line.
+
+The options are the names of the VS Code settings below without the
+`agda-lsp.` prefix, with these defaults:
+
+```lua
+{
+  server = { path = "agda-lsp", env = {}, maxHeap = "" },
+  agda = "", agdaVersion = "", agdaArgs = {}, sourceDirectory = "",
+  checkOn = "edit", debounce = 300,
+  rewrite = "Simplified", computeMode = "DefaultCompute", backend = "GHC",
+  keybindings = true,
+  decorations = { hidden = {} },
+  -- Neovim only
+  prefixKey = "<leader>u",
+  goalNumbers = true,
+  panel = { auto = true, position = "right", size = 0.38 }, -- or "bottom"; a fraction, or columns or lines
+  projectSettings = nil, -- function(root) returning options for that project
+}
+```
+
+With `panel.auto`, the panel opens with the first Agda window of a tab page
+and closes when the tab page no longer shows an Agda file. The server is
+chosen as in VS Code (`.agda-version`, `agda`, `agdaVersion`), with
+`projectSettings` in the place of the workspace's settings. What
+`:Agda chooseAgda` and the display settings choose is kept per project in
+Neovim's state directory. The LSP configuration can be extended with
+`vim.lsp.config("agda_lsp", { … })`.
+
+The names in the panel and in hovers have the highlight groups of semantic
+tokens (`@lsp.type.function.agda`, `@lsp.typemod.function.postulate.agda`, …);
+the holes and problems are `AgdaHole`, `AgdaUnsolvedMeta`,
+`AgdaTerminationProblem` and so on, by the names of `decorations.hidden`.
 
 ## Settings
 

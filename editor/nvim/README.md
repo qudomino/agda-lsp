@@ -79,7 +79,8 @@ These are the options of `setup` with their defaults:
   sourceDirectory = "",     -- the agda-lsp repository; "" is the one that contains this plugin
   agdaArgs = {},            -- command-line options for Agda
   checkOn = "edit",         -- "load" checks only on Load and after a command that edits
-  debounce = 300,           -- milliseconds without an edit before a check
+  debounce = 300,           -- milliseconds without an edit before results are shown
+  checkWhileTyping = true,  -- false starts a check only after that time, which uses less power
   rewrite = "Simplified",   -- "AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"
   computeMode = "DefaultCompute", -- "HeadCompute", "IgnoreAbstract", "UseShowInstance"
   backend = "GHC",          -- the first in the list that compile shows

@@ -68,8 +68,11 @@ state from before the work is restored.
 
 ## Checks
 
-An edit outside the holes schedules a check, after the delay in the setting
-`debounce`. `loadText` checks the editor's text as if it were the file on disk,
+An edit outside the holes starts a check at once and cancels the one before. The
+progress and results of a check are shown only when the time in the setting
+`debounce` has passed without another edit, so that errors do not flicker while
+you type. With `checkWhileTyping` off, the check itself also waits for that time.
+`loadText` checks the editor's text as if it were the file on disk,
 and `takeSnapshot` copies out the results. An edit inside a hole only moves the
 snapshot onto the new text.
 
@@ -81,14 +84,13 @@ sequenceDiagram
   participant S as Server
   participant A as Agda
   E->>S: textDocument/didChange
-  Note over S: debounce delay
   S->>A: check the text
   E->>S: textDocument/didChange
   S--xA: cancel the check
   Note over A: state restored
-  Note over S: debounce delay
   S->>A: check the new text
   A-->>S: results, copied into a snapshot
+  Note over S: wait until the edits have paused
   S->>E: textDocument/publishDiagnostics
   S->>E: agda/checked
   opt the text contains ?
@@ -169,8 +171,8 @@ Rename refuses to run if an error hides the uses of the name in some module.
 
 The server starts without arguments and speaks LSP on standard input and output.
 It asks the client for the configuration section `agda-lsp`, and uses
-`debounce`, `agdaArgs`, `checkOn` and `printing` from it. The last maps Agda's
-printing options, such as `show-implicit`, to booleans.
+`debounce`, `checkWhileTyping`, `agdaArgs`, `checkOn` and `printing` from it. The
+last maps Agda's printing options, such as `show-implicit`, to booleans.
 
 These requests are its own. A `textDocument` is an object with a `uri`, and a
 question mark means that the parameter is optional.

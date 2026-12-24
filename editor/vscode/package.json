@@ -197,7 +197,7 @@
             "load"
           ],
           "enumDescriptions": [
-            "Check after each change, once the edits pause.",
+            "Check after each change, and show the results once the edits pause.",
             "Check only on Load (C-c C-l) and after a goal command that changes the text, as in Agda's Emacs mode."
           ],
           "default": "edit",
@@ -207,7 +207,12 @@
           "type": "number",
           "default": 300,
           "minimum": 0,
-          "markdownDescription": "Milliseconds without edits after which a document is checked again."
+          "markdownDescription": "Milliseconds without edits after which the results of a check are shown."
+        },
+        "agda-lsp.checkWhileTyping": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start checking at each edit, so that the results are ready sooner once the edits pause. Turn this off to use less power: a check then starts only after the time in `#agda-lsp.debounce#`."
         },
         "agda-lsp.rewrite": {
           "type": "string",

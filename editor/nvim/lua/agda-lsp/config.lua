@@ -42,6 +42,7 @@ local defaults = {
   agdaArgs = {},
   checkOn = "edit",
   debounce = 300,
+  checkWhileTyping = true,
   rewrite = "Simplified",
   computeMode = "DefaultCompute",
   backend = "GHC",
@@ -113,6 +114,7 @@ function M.serverSettings(root)
   return {
     ["agda-lsp"] = {
       debounce = settings.debounce,
+      checkWhileTyping = settings.checkWhileTyping,
       agdaArgs = settings.agdaArgs,
       checkOn = settings.checkOn,
       printing = next(printing) and printing or vim.empty_dict(),

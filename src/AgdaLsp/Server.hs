@@ -36,7 +36,7 @@ import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.Async (Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, waitCatch, withAsync)
+import Control.Concurrent.Async (Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, wait, waitCatch, waitCatchSTM, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
@@ -73,13 +73,14 @@ import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, li
 import System.FilePath (takeExtension, takeFileName, (</>))
 import System.Timeout (timeout)
 
-data Config = Config {cfgDebounce :: Int, cfgAgdaArgs :: [String], cfgPrinting :: M.Map String Bool, cfgOnLoad :: Bool}
+data Config = Config {cfgDebounce :: Int, cfgWhileTyping :: Bool, cfgAgdaArgs :: [String], cfgPrinting :: M.Map String Bool, cfgOnLoad :: Bool}
 
 parseSettings :: Config -> J.Value -> Either T.Text Config
 parseSettings old =
   either (Left . T.pack) Right . J.parseEither \v -> flip (J.withObject "agda-lsp") v \o ->
     Config
       <$> (fromMaybe (cfgDebounce old) <$> o J..:? "debounce")
+      <*> (fromMaybe (cfgWhileTyping old) <$> o J..:? "checkWhileTyping")
       <*> (fromMaybe (cfgAgdaArgs old) <$> o J..:? "agdaArgs")
       <*> (fromMaybe (cfgPrinting old) <$> o J..:? "printing")
       <*> (maybe (cfgOnLoad old) (== ("load" :: T.Text)) <$> o J..:? "checkOn")
@@ -127,7 +128,7 @@ run = do
   srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
-      { defaultConfig = Config 300 [] M.empty False
+      { defaultConfig = Config 300 True [] M.empty False
       , configSection = "agda-lsp"
       , parseConfig = parseSettings
       , onConfigChange = \new -> do
@@ -638,15 +639,16 @@ codeAction uri pos c =
 schedule :: Server -> Bool -> NormalizedUri -> Lsp (Async ())
 schedule srv now nuri = do
   env <- getLspEnv
-  delay <- if now then pure 0 else cfgDebounce <$> getConfig
+  config <- getConfig
+  let delay = if now then 0 else fromIntegral (cfgDebounce config) / 1000
   liftIO do
-    deadline <- addUTCTime (fromIntegral delay / 1000 + 1) <$> getCurrentTime
-    atomically (modifyTVar' (srvDeadlines srv) (M.insert nuri deadline))
+    settled <- addUTCTime delay <$> getCurrentTime
+    atomically (modifyTVar' (srvDeadlines srv) (M.insert nuri (addUTCTime 1 settled)))
     start <- newEmptyMVar
     a <- asyncWithUnmask \unmask -> unmask do
       takeMVar start
-      threadDelay (delay * 1000)
-      runLspT env (check srv nuri)
+      unless (cfgWhileTyping config) (waitUntil settled)
+      runLspT env (check srv nuri settled)
     previous <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.insert nuri a checks))
     jobs <- atomically (swapTVar (srvJobs srv) M.empty)
     mapM_ (forkIO . cancel) jobs
@@ -656,6 +658,11 @@ schedule srv now nuri = do
       _ <- waitCatch a
       dropCheck srv nuri a
     pure a
+
+waitUntil :: UTCTime -> IO ()
+waitUntil time = do
+  now <- getCurrentTime
+  threadDelay (max 0 (ceiling (diffUTCTime time now * 1000000)))
 
 dropCheck :: Server -> NormalizedUri -> Async () -> IO ()
 dropCheck srv nuri a = atomically (modifyTVar' (srvChecks srv) (M.update (\b -> if a == b then Nothing else Just b) nuri))
@@ -811,8 +818,10 @@ closed srv uri = do
     mapM_ (forget (srvSession srv)) file
   publish uri Nothing []
 
-check :: Server -> NormalizedUri -> Lsp ()
-check srv nuri = do
+-- | Checks a document, and shows the progress and the results of the check from
+--   the given time on, when the edits have paused.
+check :: Server -> NormalizedUri -> UTCTime -> Lsp ()
+check srv nuri settled = do
   let uri = fromNormalizedUri nuri
   vf <- getVirtualFile nuri
   own <- documentFile srv uri
@@ -823,12 +832,22 @@ check srv nuri = do
     env <- getLspEnv
     let showProgress = runLspT env (progressiveHighlighting srv nuri (indexText text))
     args <- agdaArguments <$> getConfig
-    result <- withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \update -> do
-      let progress fields = runLspT env (sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/progress")) (J.object (["uri" .= uri, "version" .= version] <> fields)))
-          report message = runLspT env (update (T.strip message)) >> progress ["message" .= message]
-      liftIO $ (`finally` progress ["done" .= True]) $ reportingProgress (srvSession srv) file report case previous of
-        Nothing -> withAsync showProgress \_ -> synchronous (checkText (srvSession srv) (srvSites srv) args file version text previous)
-        Just _ -> synchronous (checkText (srvSession srv) (srvSites srv) args file version text previous)
+    messages <- liftIO newTQueueIO
+    let run = reportingProgress (srvSession srv) file (atomically . writeTQueue messages) (synchronous (checkText (srvSession srv) (srvSites srv) args file version text previous))
+    result <- liftIO $ withAsync run \running -> do
+      waitUntil settled
+      runLspT env $ withIndefiniteProgress ("Checking " <> T.pack (takeFileName file)) Nothing NotCancellable \update -> do
+        let progress fields = runLspT env (sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/progress")) (J.object (["uri" .= uri, "version" .= version] <> fields)))
+            follow = do
+              next <- atomically ((Just <$> readTQueue messages) `orElse` (Nothing <$ waitCatchSTM running))
+              forM_ next \message -> do
+                runLspT env (update (T.strip message))
+                progress ["message" .= message]
+                follow
+        liftIO $ (`finally` progress ["done" .= True]) case previous of
+          Nothing -> withAsync showProgress (const follow)
+          Just _ -> follow
+        liftIO (wait running)
     liftIO (atomically (modifyTVar' (srvPartial srv) (M.delete nuri)))
     good <- liftIO (M.lookup nuri <$> readTVarIO (srvGood srv))
     case result of

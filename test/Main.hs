@@ -24,8 +24,8 @@ import Control.Applicative.Combinators (manyTill, manyTill_, skipManyTill)
 import Control.Concurrent (threadDelay)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (filterM, forM_, when)
-import Data.Time (diffUTCTime, getCurrentTime)
+import Control.Monad (filterM, forM_, unless, when)
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as J
@@ -50,6 +50,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Environment (setEnv)
 import System.FilePath (takeFileName, (</>))
 import System.Mem (getAllocationCounter)
+import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
 import Work (workTests)
@@ -192,6 +193,30 @@ openSlowCheck = do
     , "-- " <> T.pack (show stamp)
     ]
   openDoc "Slower.agda" agda
+
+-- | Edits an open module, with a pause of five seconds, so that it imports a
+--   module that has no interface file yet. Gives the path of that file, the
+--   document and the time of the edit.
+importWhileTyping :: FilePath -> String -> Bool -> Session (FilePath, TextDocumentIdentifier, UTCTime)
+importWhileTyping root name early = do
+  let imported = name <> "Import"
+      interface = root </> "_build" </> Agda.version </> "agda" </> (imported <> ".agdai")
+  liftIO do
+    exists <- doesFileExist interface
+    when exists (removeFile interface)
+    TIO.writeFile (root </> (imported <> ".agda")) ("module " <> T.pack imported <> " where\n")
+    TIO.writeFile (root </> (name <> ".agda")) ("module " <> T.pack name <> " where\n\n")
+  doc <- openDoc (name <> ".agda") agda
+  _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+  sendNotification SMethod_WorkspaceDidChangeConfiguration (DidChangeConfigurationParams (J.object ["agda-lsp" .= J.object ["debounce" .= (5000 :: Int), "checkWhileTyping" .= early]]))
+  changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 2 0) (Position 2 0)) Nothing ("open import " <> T.pack imported <> "\n")))]
+  sent <- liftIO getCurrentTime
+  pure (interface, doc, sent)
+
+waitForFile :: FilePath -> IO ()
+waitForFile file = do
+  exists <- doesFileExist file
+  unless exists (threadDelay 50000 >> waitForFile file)
 
 recheck :: Session [Diagnostic]
 recheck = waitForDiagnostics
@@ -1043,6 +1068,27 @@ tests root =
         liftIO do
           assertBool (show messages) (any ("Checking Progress" `T.isInfixOf`) messages)
           assertEqual (show progress) (Just True) (last progress ^? key "done" . _Bool)
+    , testCase "a check starts at an edit, and shows nothing until the edits pause" $ session root do
+        (interface, doc, sent) <- importWhileTyping root "Early" True
+        early <- liftIO (timeout 4000000 (waitForFile interface))
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "-- a comment\n"))]
+        msgs <- manyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        shown <- liftIO getCurrentTime
+        let progress = [p | m <- msgs, let v = J.toJSON m, v ^? key "method" . _String == Just "agda/progress", Just p <- [v ^? key "params"]]
+            versions = progress ^.. traverse . key "version" . _Integer
+        liftIO do
+          assertEqual "the import was checked before the pause" (Just ()) early
+          assertBool ("shown after " <> show (diffUTCTime shown sent)) (diffUTCTime shown sent >= 5)
+          assertBool (show progress) (not (null versions) && all (== maximum versions) versions)
+          assertEqual "documents with results" 1 (length (concatMap publishedUri msgs))
+    , testCase "with checkWhileTyping off, a check starts when the edits pause" $ session root do
+        (interface, _, _) <- importWhileTyping root "Late" False
+        early <- liftIO (timeout 3000000 (waitForFile interface))
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        written <- liftIO (doesFileExist interface)
+        liftIO do
+          assertEqual "the import was checked before the pause" Nothing early
+          assertBool "the import was checked after it" written
     , testCase "a change on disk to an imported module checks its importers again" $ session root do
         liftIO (TIO.writeFile (root </> "Dep.agda") "module Dep where\n\ndata D : Set where\n  d : D\n")
         liftIO (TIO.writeFile (root </> "User.agda") "module User where\n\nopen import Dep\n\nx : D\nx = d\n")

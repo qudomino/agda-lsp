@@ -6,5 +6,8 @@ cd "$(dirname "$0")/.."
 export GIT_CEILING_DIRECTORIES="$PWD"
 agda=""
 if [ "${1:-}" = "--agda" ]; then agda=$2; fi
+TMPDIR=$(mktemp -d)
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
 set -- $(scripts/project.sh "$agda")
 cabal test --project-file="$1" --builddir="$2" --test-show-details=direct

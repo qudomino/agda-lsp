@@ -42,7 +42,6 @@ import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (IOException, SomeException, displayException, evaluate, finally, fromException, mask, onException, throwIO, try)
 import Data.Bifunctor (bimap)
-import Data.Either (lefts)
 import Data.Functor ((<&>))
 import GHC.Generics (Generic)
 import Control.Lens ((&), (.~), (?~), (^.), (^?), _Just)
@@ -335,27 +334,16 @@ handlers srv =
     , requestHandler SMethod_TextDocumentPrepareRename \req respond -> do
         let p = req ^. L.params
         fromSnapshot srv (p ^. L.textDocument . L.uri) \found ->
-          respond $ case found >>= \s -> renameTarget s (positionToOffset (snapText s) (p ^. L.position)) of
-            Just (s, t) -> Right (InL (PrepareRenameResult (InL (rangeOfOffsets (snapText s) (tokFrom t) (tokTo t)))))
-            Nothing -> case found >>= \s -> (s,) <$> tokenAt s (positionToOffset (snapText s) (p ^. L.position)) of
-              Just (s, t) | Just site <- tokDef t, Just _ <- dsFile site -> Right (InL (PrepareRenameResult (InL (uncurry (rangeOfOffsets (snapText s)) (lastPart (snapText s) t)))))
-              _ -> Left (TResponseError (InL LSPErrorCodes_RequestFailed) "there is no name here that is defined in a source file" Nothing)
+          respond $ case found of
+            Just s -> bimap refused (\(t, _) -> InL (PrepareRenameResult (InL (uncurry (rangeOfOffsets (snapText s)) (lastPart (snapText s) t))))) (renameable s (p ^. L.position))
+            Nothing -> Left (refused nothingToRename)
     , requestHandler SMethod_TextDocumentRename \req respond -> do
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
         fromSnapshot srv uri \found ->
-          case found >>= \s -> renameTarget s (positionToOffset (snapText s) (p ^. L.position)) of
-            Just (s, t) ->
-              respond . Right . InL $
-                WorkspaceEdit
-                  Nothing
-                  (Just [InL (TextDocumentEdit (OptionalVersionedTextDocumentIdentifier uri (InL (snapVersion s))) [InL (TextEdit (rangeOfOffsets (snapText s) (tokFrom o) (tokTo o)) (p ^. L.newName)) | o <- IM.elems (snapTokens s), tokDef o == tokDef t])])
-                  Nothing
-            Nothing -> case (found, uriToFilePath uri) of
-              (Just s, Just file) | Just t <- tokenAt s (positionToOffset (snapText s) (p ^. L.position)), Just site <- tokDef t -> inBackground do
-                outcome <- projectRename srv file s site (p ^. L.newName)
-                respond (bimap (\msg -> TResponseError (InL LSPErrorCodes_RequestFailed) msg Nothing) InL outcome)
-              _ -> respond (Left (TResponseError (InL LSPErrorCodes_RequestFailed) "there is no name here" Nothing))
+          case (found, uriToFilePath uri) of
+            (Just s, Just file) -> inBackground (liftIO (renameIn srv file s (p ^. L.position) (p ^. L.newName)) >>= respond . bimap refused InL)
+            _ -> respond (Left (refused nothingToRename))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
         case J.parseEither goalsParams (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -518,61 +506,102 @@ checkProject srv uri = case uriToFilePath uri of
       forM_ (S.toList (previous S.\\ withProblems)) \f -> unless (M.member f open) (publish (filePathToUri f) Nothing [])
       pure (Right (J.object ["modules" .= length closedFiles, "withProblems" .= S.size withProblems]))
 
--- | Renames a name defined in the project everywhere in it, after bringing
---   the modules that are not open up to date; it refuses when a module's uses
---   are unknown. Uses through another name, given by @renaming@, are kept.
-projectRename :: Server -> FilePath -> Snapshot -> DefSite -> T.Text -> Lsp (Either T.Text WorkspaceEdit)
-projectRename srv file s site new = liftIO do
+refused :: T.Text -> TResponseError m
+refused msg = TResponseError (InL LSPErrorCodes_RequestFailed) msg Nothing
+
+nothingToRename :: T.Text
+nothingToRename = "there is no name here that is defined in a source file"
+
+-- | The name at a position and where it is defined, unless it is already
+--   known that it cannot be renamed.
+renameable :: Snapshot -> Position -> Either T.Text (Token, DefSite)
+renameable s pos = case tokenAt s (positionToOffset (snapText s) pos) of
+  Just t | Just site <- tokDef t, Just _ <- dsFile site -> do
+    mapM_ notOperator (definedAt site (snapText s) (snapTokens s) <|> (niName <$> M.lookup site (snapNames s)))
+    Right (t, site)
+  _ -> Left nothingToRename
+
+notOperator :: T.Text -> Either T.Text ()
+notOperator name = when (T.any (== '_') name) (Left "renaming operators is not supported")
+
+-- | A name as it is written where it is defined.
+definedAt :: DefSite -> TextIndex -> IM.IntMap Token -> Maybe T.Text
+definedAt site ti toks = listToMaybe [written ti t | t <- IM.elems toks, tokHere t, sameSite (tokDef t) site]
+
+written :: TextIndex -> Token -> T.Text
+written ti t = sliceOffsets ti (tokFrom t) (tokTo t)
+
+-- | A file in which a name is used.
+data UsedIn = UsedIn {usedUri :: Uri, usedVersion :: Maybe Int32, usedText :: TextIndex, usedTokens :: IM.IntMap Token}
+
+inSnapshot :: Uri -> Snapshot -> UsedIn
+inSnapshot uri s = UsedIn uri (Just (snapVersion s)) (snapText s) (snapTokens s)
+
+renameIn :: Server -> FilePath -> Snapshot -> Position -> T.Text -> IO (Either T.Text WorkspaceEdit)
+renameIn srv file s pos new = case renameable s pos of
+  Left problem -> pure (Left problem)
+  Right (t, site) -> do
+    plain <- isPlainName new
+    if
+      | not plain -> pure (Left ("\"" <> new <> "\" is not a name without dots, underscores or spaces"))
+      | snapLoaded s && usedOnlyHere s t site -> let here = inSnapshot (filePathToUri file) s in pure (renameEdits site new here [here])
+      | otherwise -> (>>= uncurry (renameEdits site new)) <$> projectUses srv file s site
+
+-- | The edits that rename a name, given the file that defines it and all the
+--   files that may use it. Uses through another name, given by @renaming@,
+--   are kept.
+renameEdits :: DefSite -> T.Text -> UsedIn -> [UsedIn] -> Either T.Text WorkspaceEdit
+renameEdits site new defining files = do
+  old <- maybe (Left "the definition of the name was not found") Right (definedAt site (usedText defining) (usedTokens defining))
+  notOperator old
+  Right $
+    WorkspaceEdit
+      Nothing
+      ( Just
+          [ InL (TextDocumentEdit (OptionalVersionedTextDocumentIdentifier (usedUri f) (maybe (InR Null) InL (usedVersion f))) edits)
+          | f <- files
+          , let edits =
+                  [ InL (TextEdit (rangeOfOffsets (usedText f) (tokTo t - T.length old) (tokTo t)) new)
+                  | t <- IM.elems (usedTokens f)
+                  , sameSite (tokDef t) site
+                  , let w = written (usedText f) t
+                  , w == old || ("." <> old) `T.isSuffixOf` w
+                  ]
+          , not (null edits)
+          ]
+      )
+      Nothing
+
+-- | The file that defines a name and all the files of its project, after
+--   bringing the modules that are not open up to date. It fails when the uses
+--   in some module are unknown.
+projectUses :: Server -> FilePath -> Snapshot -> DefSite -> IO (Either T.Text (UsedIn, [UsedIn]))
+projectUses srv file s site = do
   (files, open) <- projectFiles srv file (indexedText (snapText s))
   project <- newProjectState
   defining <- traverse canonicalizePath (dsFile site)
   let uses f = case M.lookup f open of
         Just snap
-          | snapLoaded snap -> pure (Right (Just (snapVersion snap), snapText snap, snapTokens snap))
-          | otherwise -> pure (Left (T.pack (takeFileName f) <> " has errors, so its uses of the name are unknown"))
+          | snapLoaded snap -> pure (Right (inSnapshot (filePathToUri f) snap))
+          | otherwise -> pure (unknownUses f)
         Nothing ->
           synchronous (upToDate srv project f) <&> \case
-            Right (Fresh ix) -> Right (Nothing, ixText ix, ixTokens ix)
-            _ -> Left (T.pack (takeFileName f) <> " has errors, so its uses of the name are unknown")
-      written ti t = sliceOffsets ti (tokFrom t) (tokTo t)
+            Right (Fresh ix) -> Right (UsedIn (filePathToUri f) Nothing (ixText ix) (ixTokens ix))
+            _ -> unknownUses f
+      unknownUses f = Left (T.pack (takeFileName f) <> " has errors, so its uses of the name are unknown")
   case defining of
     Nothing -> pure (Left "the name is not defined in a source file")
-    Just d | d `notElem` files -> pure (Left "the name is defined outside this project")
-    Just d -> do
-      unsaved <- maybe (pure False) (differsFromDisk d . indexedText . snapText) (M.lookup d open)
-      definition <- uses d
-      case definition of
-        Left problem -> pure (Left problem)
-        Right (_, ti, toks) -> case [written ti t | t <- IM.elems toks, tokHere t, sameSite (tokDef t) site] of
-          [] -> pure (Left "the definition of the name was not found")
-          old : _ -> do
-            plain <- isPlainName new
-            if
-              | T.any (== '_') old -> pure (Left "renaming operators is not supported")
-              | not plain -> pure (Left ("\"" <> new <> "\" is not a name without dots, underscores or spaces"))
-              | unsaved -> pure (Left ("save " <> T.pack (takeFileName d) <> " first"))
-              | otherwise -> do
-                modules <- forM files \f -> fmap (f,) <$> uses f
-                pure case lefts modules of
-                  problem : _ -> Left problem
-                  [] ->
-                    Right $
-                      WorkspaceEdit
-                        Nothing
-                        ( Just
-                            [ InL (TextDocumentEdit (OptionalVersionedTextDocumentIdentifier (filePathToUri f) (maybe (InR Null) InL version)) edits)
-                            | Right (f, (version, ti', toks')) <- modules
-                            , let edits =
-                                    [ InL (TextEdit (rangeOfOffsets ti' (tokTo t - T.length old) (tokTo t)) new)
-                                    | t <- IM.elems toks'
-                                    , sameSite (tokDef t) site
-                                    , let w = written ti' t
-                                    , w == old || ("." <> old) `T.isSuffixOf` w
-                                    ]
-                            , not (null edits)
-                            ]
-                        )
-                        Nothing
+    Just d
+      | d `notElem` files -> pure (Left "the name is defined outside this project")
+      | otherwise -> do
+          unsaved <- maybe (pure False) (differsFromDisk d . indexedText . snapText) (M.lookup d open)
+          if unsaved
+            then pure (Left ("save " <> T.pack (takeFileName d) <> " first"))
+            else do
+              definition <- uses d
+              case definition of
+                Left problem -> pure (Left problem)
+                Right found -> fmap (found,) . sequence <$> mapM uses files
 
 -- | The quick fixes of the diagnostics that overlap the range.
 fixActions :: Uri -> Snapshot -> Range -> [CodeAction]
@@ -1199,15 +1228,13 @@ foldingRanges s =
     declarations = [(lines' d, Nothing) | d <- snapDeclarations s]
     comments = [(lines' (tokFrom t, tokTo t), Just FoldingRangeKind_Comment) | t <- IM.elems (snapTokens s), tokAspect t == Just Asp.Comment]
 
-renameTarget :: Snapshot -> Int -> Maybe (Snapshot, Token)
-renameTarget s off = do
-  t <- tokenAt s off
-  site <- tokDef t
-  let definedHere = any (\o -> tokDef o == Just site && tokHere o) (IM.elems (snapTokens s))
-      local = case tokAspect t of
-        Just (Asp.Name (Just Asp.Bound) _) -> True
-        _ -> definedHere && maybe False (not . Set.member (dsModule site, dsPos site)) (snapExported s)
-  if local && snapLoaded s then Just (s, t) else Nothing
+-- | Whether other modules cannot refer to a name of a snapshot.
+usedOnlyHere :: Snapshot -> Token -> DefSite -> Bool
+usedOnlyHere s t site = isJust (definedAt site (snapText s) (snapTokens s)) && (bound || maybe False (Set.notMember (dsModule site, dsPos site)) (snapExported s))
+  where
+    bound = case tokAspect t of
+      Just (Asp.Name (Just Asp.Bound) _) -> True
+      _ -> False
 
 documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
 documentSymbol s sym =

@@ -1550,6 +1550,42 @@ tests root =
         liftIO do
           assertBool (T.unpack after) ("suc k + n = suc (k + n)" `T.isInfixOf` after)
           assertBool (show (refused ^. L.result)) ("renaming operators is not supported" `isInfixOf` show (refused ^. L.result))
+    , testCase "a name used in one file follows the same rules: operators and names of several tokens are refused" $ session root do
+        liftIO (TIO.writeFile (root </> "OneFile.agda") "module OneFile where\n\nopen import Nat\n\nouter : ℕ → ℕ\nouter arg = apply _⊕_ arg\n  where\n  _⊕_ : ℕ → ℕ → ℕ\n  m ⊕ n = m + n\n  apply : (ℕ → ℕ → ℕ) → ℕ → ℕ\n  apply g n = n ⊕ g n n\n")
+        (doc, _) <- openChecked "OneFile.agda"
+        text <- documentContents doc
+        let renaming needle new = do
+              r <- request SMethod_TextDocumentRename (RenameParams Nothing doc (positionOf needle text) new)
+              pure (either (^. L.message) (T.pack . show) (r ^. L.result))
+            preparing needle = do
+              r <- request SMethod_TextDocumentPrepareRename (PrepareRenameParams doc (positionOf needle text) Nothing)
+              pure (either (^. L.message) (T.pack . show) (r ^. L.result))
+        operator <- renaming "_⊕_ arg" "plus"
+        infixUse <- preparing "⊕ g"
+        library <- preparing "+ n"
+        spaced <- renaming "arg =" "a b"
+        keyword <- renaming "arg =" "where"
+        underscored <- renaming "apply g" "_apply_"
+        liftIO do
+          assertEqual "a local operator" "renaming operators is not supported" operator
+          assertEqual "before the new name is asked for" "renaming operators is not supported" infixUse
+          assertEqual "an operator of another file" "renaming operators is not supported" library
+          assertEqual "two names" "\"a b\" is not a name without dots, underscores or spaces" spaced
+          assertEqual "a keyword" "\"where\" is not a name without dots, underscores or spaces" keyword
+          assertEqual "an operator as the new name" "\"_apply_\" is not a name without dots, underscores or spaces" underscored
+    , testCase "renaming a name used in one file keeps the qualifiers of its uses, and its other names" $ session root do
+        liftIO (TIO.writeFile (root </> "Unexported.agda") "module Unexported where\n\nopen import Nat\n\nprivate\n  module M where\n    thing : ℕ\n    thing = zero\n\n  open M renaming (thing to other)\n\n  one : ℕ\n  one = M.thing\n\n  two : ℕ\n  two = other\n")
+        (doc, _) <- openChecked "Unexported.agda"
+        text <- documentContents doc
+        prepared <- request SMethod_TextDocumentPrepareRename (PrepareRenameParams doc (positionOf "M.thing" text) Nothing)
+        rename doc (positionOf "thing :" text) "item"
+        after <- documentContents doc
+        let Position l c = positionOf "M.thing" text
+        liftIO do
+          assertEqual "the edits" (T.replace "thing" "item" text) after
+          case prepared ^. L.result of
+            Right (InL (PrepareRenameResult (InL range))) -> assertEqual "the part that is renamed" (Range (Position l (c + 2)) (Position l (c + 7))) range
+            other -> assertFailure (show other)
     , testCase "rename is offered for every name defined in a source file" $ session root do
         liftIO . TIO.writeFile (root </> "Renames.agda") . T.unlines $
           [ "module Renames where"

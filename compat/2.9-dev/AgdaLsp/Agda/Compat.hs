@@ -20,6 +20,8 @@ module AgdaLsp.Agda.Compat
   , parseTokens
   , callOf
   , clauseLHS
+  , whereDeclarations
+  , membersOfType
   , prettyInferredType
   , prettyInfoError
   , prettyNormalForm
@@ -45,6 +47,7 @@ import Agda.TypeChecking.Monad (Backend, ModuleToSourceId, TCM, setTCLens, stBac
 import Agda.TypeChecking.Pretty qualified as TCP
 import Agda.Utils.FileName (AbsolutePath)
 import Agda.Utils.DocTree (treeToTextNoAnn)
+import Data.Foldable (fold)
 import Data.Text qualified as T
 import Agda.Syntax.Common.Aspect qualified as Asp
 import Agda.TypeChecking.Monad qualified as TCM
@@ -111,6 +114,18 @@ clauseLHS :: C.Declaration -> Maybe C.LHS
 clauseLHS = \case
   C.FunClause _ lhs _ _ _ -> Just lhs
   _ -> Nothing
+
+whereDeclarations :: C.Declaration -> [C.Declaration]
+whereDeclarations = \case
+  C.FunClause _ _ _ wh _ -> fold wh
+  _ -> []
+
+-- | The constructors of a data definition, and the declarations of a record.
+membersOfType :: A.Declaration -> [A.Declaration]
+membersOfType = \case
+  A.DataDef _ _ _ _ cs -> cs
+  A.RecDef _ _ _ _ _ _ ds -> ds
+  _ -> []
 
 constraintsTakeRewrite :: Bool
 constraintsTakeRewrite = True

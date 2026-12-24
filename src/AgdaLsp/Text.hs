@@ -17,6 +17,7 @@ module AgdaLsp.Text
   , moveStart
   , moveStartBack
   , moveEnd
+  , moveEndWithin
   , moveRange
   , remapping
   , replacement
@@ -175,6 +176,15 @@ moveEnd (Move rs) = foldl (>=>) Just [end r | r <- rs]
       | off <= from = Just off
       | off > to = Just (off + len - (to - from))
       | otherwise = Nothing
+
+-- | Like 'moveEnd', but an end inside a replaced region, or at its end, moves
+--   to the end of what replaced it.
+moveEndWithin :: Move -> Int -> Int
+moveEndWithin (Move rs) off = foldl end off rs
+  where
+    end o (Replacement from to len)
+      | o <= from = o
+      | otherwise = max (from + len) (o + len - (to - from))
 
 moveRange :: Move -> (Int, Int) -> Maybe (Int, Int)
 moveRange m (from, to) = do

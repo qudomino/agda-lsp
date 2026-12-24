@@ -30,6 +30,7 @@ do need Agda, and take turns with the checks.
 | `Agda.Session` | Agda's state, and loading a text into it |
 | `Agda.Compat` | what differs between versions of Agda, in `compat/` |
 | `Snapshot` | what is kept of a check, and how it follows later edits |
+| `Scope` | the names in scope at a position |
 | `Text` | converting positions, and moving them with edits |
 | `Commands`, `CaseSplit` | which of Agda's commands each command runs, and the edits that result |
 | `Render` | Agda's printed output, as pieces of text with colours and links |
@@ -46,8 +47,8 @@ the state for each open document, which `inDocument` restores before it runs
 some work. A command in file A after a check of file B therefore continues from
 A's state, and A is not checked again.
 
-The type of a variable is printed without the lock, in a copy of the state
-(`inCopyOf`), so that a hover does not wait for a check.
+The types of variables and the scopes for completion are computed without the
+lock, in a copy of the state (`inCopyOf`), so that they do not wait for a check.
 
 The handlers run one after another on the thread that reads the messages, so
 they must return quickly. Anything that uses Agda or waits for a check runs on a
@@ -100,8 +101,9 @@ checks the open documents that import it again.
 
 ## Snapshots
 
-A snapshot is evaluated data, except for `snapBoundTypes`. The types of names,
-goals and metas are printed after each successful check, and stored as text.
+A snapshot is evaluated data, except for `snapBoundTypes` and `snapScopes`. The
+types of names, goals and metas are printed after each successful check, and
+stored as text.
 
 The types of variables are printed only when a hover or completion asks for
 them, since a large module has thousands. For this, `snapBoundTypes` keeps the
@@ -112,6 +114,11 @@ positions between the checked text and the current one.
 A variable bound by a lambda or a `let` with no goal in its scope has no type in
 that state. When you hover over one, `probeType` checks the file again with a
 hole in place of the variable, and reads its type from the context of that hole.
+
+Agda does not keep the scopes inside a module after a check. The first completion
+therefore runs its scope checker again (`scopesOf`), which records a scope with
+each expression and declaration. `scopeAt` chooses among them, and uses the
+layout of the current text to find the block that a new line belongs to.
 
 ### Following edits
 

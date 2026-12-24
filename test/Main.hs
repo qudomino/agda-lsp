@@ -116,6 +116,14 @@ openChecked file = do
   diags <- waitForDiagnostics
   pure (doc, diags)
 
+offeredAt :: TextDocumentIdentifier -> Position -> Session [T.Text]
+offeredAt doc pos = map (^. L.label) <$> getCompletions doc pos
+
+offers :: String -> [T.Text] -> [T.Text] -> [T.Text] -> Assertion
+offers place found wanted unwanted = do
+  assertEqual ("missing " <> place) [] (filter (`notElem` found) wanted)
+  assertEqual ("offered " <> place) [] (filter (`elem` found) unwanted)
+
 hoverText :: Maybe Hover -> T.Text
 hoverText = \case
   Just h | InL (MarkupContent _ t) <- h ^. L.contents -> t
@@ -1317,6 +1325,118 @@ tests root =
         items <- getCompletions doc (Position 5 6)
         let labels = map (^. L.label) items
         liftIO $ assertBool (show labels) ("suc" `elem` labels && "_+_" `elem` labels && "data" `notElem` labels)
+    , testCase "completion offers what is in scope at the cursor: not what is opened or defined elsewhere" $ session root do
+        liftIO do
+          TIO.writeFile (root </> "OpenedFrom.agda") "module OpenedFrom where\n\nopen import Nat\n\nfromOther : ℕ\nfromOther = zero\n"
+          TIO.writeFile (root </> "Scoped.agda") . T.unlines $
+            [ "module Scoped where"
+            , ""
+            , "open import Nat"
+            , "import OpenedFrom"
+            , ""
+            , "module Inner (param : ℕ) where"
+            , "  open OpenedFrom using (fromOther)"
+            , "  early : ℕ"
+            , "  early = {! !}"
+            , "  late : ℕ"
+            , "  late = zero"
+            , ""
+            , "record R (A : Set) : Set where"
+            , "  field"
+            , "    first : A"
+            , "    second : A"
+            , ""
+            , "outer : ℕ → ℕ"
+            , "outer n = helper"
+            , "  where"
+            , "  helper : ℕ"
+            , "  helper = n"
+            , ""
+            , "final : ℕ"
+            , "final = zero"
+            ]
+        (doc, _) <- openChecked "Scoped.agda"
+        text <- documentContents doc
+        inNested <- offeredAt doc (positionOf " !}" text)
+        inField <- offeredAt doc (positionOf "A\n\nouter" text)
+        inClause <- offeredAt doc (positionOf "helper\n  where" text)
+        inWhere <- offeredAt doc (positionOf "n\n\nfinal" text)
+        atEnd <- offeredAt doc (positionOf "zero\n\0" (text <> "\0"))
+        liftIO do
+          offers "in the nested module" inNested ["fromOther", "param", "early", "suc", "_+_"] ["late", "Inner", "R", "outer", "helper", "final"]
+          offers "in a field's type" inField ["first", "A", "R", "Inner"] ["second", "fromOther", "param", "early", "outer"]
+          offers "in a clause" inClause ["helper", "n", "outer", "R"] ["final", "first", "fromOther"]
+          offers "in a where block" inWhere ["helper", "n", "outer"] ["final"]
+          offers "at the end" atEnd ["final", "outer", "R", "Inner", "zero"] ["helper", "n", "fromOther", "param", "early"]
+    , testCase "completion on a new line follows the layout: it is in the innermost block that the line belongs to" $ session root do
+        liftIO . TIO.writeFile (root </> "Laid.agda") . T.unlines $
+          [ "module Laid where"
+          , ""
+          , "open import Nat"
+          , ""
+          , "module Inner (param : ℕ) where"
+          , "  private"
+          , "    inner : ℕ"
+          , "    inner = param"
+          , "-- a comment at the margin"
+          , ""
+          , "after : ℕ"
+          , "after = zero"
+          ]
+        (doc, _) <- openChecked "Laid.agda"
+        let typed line = do
+              changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 9 0) (Position 9 0)) Nothing line))]
+              found <- offeredAt doc (Position 9 (fromIntegral (T.length line)))
+              changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 9 0) (Position 9 (fromIntegral (T.length line)))) Nothing ""))]
+              pure found
+        indented <- typed "  new = in"
+        liftIO (TIO.writeFile (root </> "Begun.agda") "module Begun (top : Set) where\n\nopen import Nat\n\nmodule Inner (param : ℕ) where\n\n  inner : ℕ\n  inner = param\n\nlast : ℕ\nlast = zero\n")
+        (begun, _) <- openChecked "Begun.agda"
+        first <- offeredAt begun (Position 1 0)
+        changeDoc begun [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 5 0) (Position 5 0)) Nothing "  "))]
+        nested <- offeredAt begun (Position 5 2)
+        margin <- typed "new = in"
+        liftIO do
+          offers "indented" indented ["inner", "param"] ["after"]
+          offers "at the margin" margin ["Inner"] ["inner", "param", "after"]
+          offers "above the first declaration" first ["Set", "top"] ["zero", "Inner", "last"]
+          offers "above the first declaration of a nested module" nested ["zero", "top", "param"] ["inner", "Inner", "last"]
+    , testCase "completion offers the variables of the lambda that is being extended, but not after its closing bracket" $ session root do
+        liftIO (TIO.writeFile (root </> "Lambda.agda") "module Lambda where\n\nopen import Nat\n\nf : (ℕ → ℕ) → ℕ → ℕ\nf g x = g x\n\ny : ℕ\ny = f (λ bound → suc bound) zero\n")
+        (doc, _) <- openChecked "Lambda.agda"
+        text <- documentContents doc
+        let Position l c = positionOf ") zero" text
+        changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position l c) (Position l c)) Nothing " + bo"))]
+        inside <- offeredAt doc (Position l (c + 5))
+        outside <- offeredAt doc (Position l (c + 11))
+        liftIO do
+          offers "inside" inside ["bound", "f"] ["g", "x"]
+          offers "outside" outside ["f"] ["bound"]
+    , testCase "completion in a mutual block offers the names whose definitions follow" $ session root do
+        liftIO (TIO.writeFile (root </> "Mutually.agda") "module Mutually where\n\nopen import Nat\n\nmutual\n  f : ℕ → ℕ\n  f zero = zero\n  f (suc n) = g n\n\n  g : ℕ → ℕ\n  g n = n\n\nh : ℕ\nh = zero\n")
+        (doc, _) <- openChecked "Mutually.agda"
+        text <- documentContents doc
+        found <- offeredAt doc (positionOf " n\n\n" text)
+        liftIO (offers "in the block" found ["f", "g", "n"] ["h"])
+    , testCase "completion after a module's name follows the scope at the cursor" $ session root do
+        liftIO do
+          TIO.writeFile (root </> "Under.agda") "module Under where\n\nopen import Nat\n\nmodule Deep where\n  deep : ℕ\n  deep = zero\n"
+          TIO.writeFile (root </> "Aliased.agda") "module Aliased where\n\nimport Under\nimport Under as Whole\n\nmodule Inner where\n  module Alias = Under.Deep\n  x = Alias.deep\n\ny = Whole.Deep.deep\n"
+        (doc, _) <- openChecked "Aliased.agda"
+        text <- documentContents doc
+        inside <- offeredAt doc (positionOf "deep\n\ny" text)
+        nested <- offeredAt doc (positionOf "deep\n\0" (text <> "\0"))
+        let Position l c = positionOf "Whole.Deep.deep" text
+            replaced new = do
+              changeDoc doc [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position l c) (Position l 100)) Nothing new))]
+              offeredAt doc (Position l (c + fromIntegral (T.length new)))
+        whole <- replaced "Under."
+        outside <- replaced "Alias."
+        liftIO do
+          assertEqual "inside" ["deep"] inside
+          assertEqual "nested" ["deep"] nested
+          offers "imported" whole ["Deep"] ["data", "Inner"]
+          offers "outside" outside ["Inner"] ["deep"]
     , testCase "references in a document with an error use the last successful check" $ session root do
         liftIO do
           createDirectoryIfMissing True (root </> "broken")

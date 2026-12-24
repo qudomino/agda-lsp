@@ -96,7 +96,6 @@ with the [requests listed in the design](docs/DESIGN.md#the-protocol).
 - Rename does not work for operators. A name that other modules can use cannot be
   renamed while any module of the project has errors.
 - References leave out modules that have errors and are not open.
-- Completion does not know the names that are opened inside a nested module.
 - Two commands of the Emacs mode are missing: running a backend's interactive
   command (`C-c C-i`), and removing the goals and highlighting (`C-c C-x C-d`).
 - There is no input method for Unicode symbols, so you need another extension or

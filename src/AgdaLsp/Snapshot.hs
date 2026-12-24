@@ -11,7 +11,6 @@ module AgdaLsp.Snapshot
   , Fix (..)
   , Severity (..)
   , Symbol (..)
-  , Entry (..)
   , takeSnapshot
   , highlighting
   , warningDiag
@@ -23,6 +22,7 @@ module AgdaLsp.Snapshot
   , goalAt
   , boundType
   , LocalVariables (..)
+  , scopeBefore
   , variablesAt
   , offsetsIn
   , rangeAt
@@ -35,7 +35,7 @@ module AgdaLsp.Snapshot
   , contextType
   ) where
 
-import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), KindOfName (..), callOf, mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
+import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), callOf, mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
 import Agda.Syntax.Parser (runPMIO)
 import Agda.Utils.Lens ((^.))
 import Agda.Interaction.Base (CommandState (..))
@@ -65,6 +65,7 @@ import Data.List (sortOn)
 import Control.Monad.IO.Class (liftIO)
 import Agda.Syntax.Common.Pretty (Doc)
 import AgdaLsp.Render (Segment, moveSegment, segmentsOf, siteKinds)
+import AgdaLsp.Scope (LineStarts, Scopes, localVariables, scopeAt, scopesOf)
 import AgdaLsp.SiteIndex (SiteIndex, definitionsAt, siteOf)
 import Agda.Syntax.Internal (Abs, Clause (..), DBPatVar (..), DeBruijnPattern, Dom, PatOrigin (..), Pattern' (..), PatternInfo (..), Tele (..), Telescope, Term (Pi), Type, domName, telToList, unDom, unEl)
 import Agda.TypeChecking.Substitute.Class (Subst)
@@ -180,10 +181,6 @@ data Symbol = Symbol
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-data Entry = Entry {entryName :: T.Text, entryKind :: T.Text, entryQualified :: T.Text}
-  deriving stock (Generic)
-  deriving anyclass (NFData)
-
 -- | The variables of a clause: its extent, its number, and their names.
 data LocalVariables = LocalVariables {localFrom :: Int, localTo :: Int, localClause :: Int, localNames :: [T.Text]}
   deriving stock (Generic)
@@ -199,8 +196,7 @@ data Snapshot = Snapshot
   , snapGoals :: [Goal]
   , snapMetas :: [Meta]
   , snapDiagnostics :: [Diag]
-  , snapScope :: [Entry]
-  , snapQualified :: M.Map T.Text [Entry]
+  , snapScopes :: Maybe CheckedScopes
   , snapSymbols :: [Symbol]
   , snapModuleFiles :: M.Map T.Text FilePath
   , snapImports :: Set.Set FilePath
@@ -282,6 +278,7 @@ withLastGood good failed =
     , snapClauses = snapClauses good
     , snapInGoals = snapInGoals good
     , snapBoundTypes = snapBoundTypes good
+    , snapScopes = snapScopes good
     , snapMoved = snapMoved good
     , snapExported = snapExported good
     , snapModuleSites = snapModuleSites good
@@ -317,18 +314,30 @@ boundType s t = case tokDef t of
   Just site
     | dsFile site /= Just (snapFile s) -> pure Nothing
     | Just ty <- M.lookup (dsPos site) (snapInGoals s) -> pure (Just ty)
-    | Just types <- snapBoundTypes s, Just checked <- moveStartBack (snapMoved s) (dsPos site) ->
-        fmap (movePrinted (snapFile s) (snapMoved s)) <$> typeBoundAt types checked
+    | Just checked <- moveStartBack (snapMoved s) (dsPos site) -> fmap (movePrinted (snapFile s) (snapMoved s)) <$> typeAtChecked s checked
   _ -> pure Nothing
 
--- | The variables of the clauses and goals around an offset, each with its
---   type if Agda can print it.
-variablesAt :: Snapshot -> Int -> IO [(T.Text, Maybe T.Text)]
-variablesAt s off = do
+typeAtChecked :: Snapshot -> Int -> IO (Maybe Printed)
+typeAtChecked s site = maybe (pure Nothing) (`typeBoundAt` site) (snapBoundTypes s)
+
+-- | The scope at an offset, for a text whose lines start as given up to it.
+scopeBefore :: Snapshot -> LineStarts -> Int -> IO (Maybe ScopeInfo)
+scopeBefore s starts off = case snapScopes s of
+  Just scopes -> (\found -> scopeAt found (snapMoved s) starts off) <$> checkedScopes scopes
+  Nothing -> pure Nothing
+
+-- | The variables of the clauses and goals around an offset, and those of the
+--   scope there, each with its type if Agda can print it.
+variablesAt :: Snapshot -> Maybe ScopeInfo -> Int -> IO [(T.Text, Maybe T.Text)]
+variablesAt s scope off = do
   inClauses <- forM [vs | vs <- snapClauses s, localFrom vs <= off, off <= localTo vs] \vs -> do
     types <- maybe (pure []) (`typesInClause` localClause vs) (snapBoundTypes s)
     pure (zip (localNames vs) (map (Just . printedText) types <> repeat Nothing))
-  pure (concat inClauses <> [(x, Just (printedText ty)) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g])
+  inScope <- forM (maybe [] localVariables scope) \(x, r) -> do
+    ty <- maybe (pure Nothing) (typeAtChecked s . fst) (offsetsIn (snapFile s) r)
+    pure (x, printedText <$> ty)
+  let inGoals = [(x, Just (printedText ty)) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g]
+  pure (M.toList (M.fromListWith (<|>) (concat inClauses <> inGoals <> reverse inScope)))
 
 goalAt :: Snapshot -> Int -> Maybe Goal
 goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, goalFrom g <= off, off <= goalTo g] of
@@ -348,7 +357,7 @@ takeSnapshot index file version text result printed metas = do
     checked <- getSignature
     let signature = if HMap.null (checked ^. sigDefinitions) then iSignature iface else checked
         own = [(q, d) | (q, d) <- HMap.toList (signature ^. sigDefinitions), not (defCopy d)]
-        clauses = [(from, to, cl) | (_, d) <- own, Function {funClauses = cls} <- [theDef d], cl <- cls, Just (from, to) <- [offsetsIn file (clauseFullRange cl)]]
+        clauses = [(from, to, cl) | (_, d) <- own, not (isField (theDef d)), Function {funClauses = cls} <- [theDef d], cl <- cls, Just (from, to) <- [offsetsIn file (clauseFullRange cl)]]
     let record = printedWith index modules
     (names, symbols, types) <- localScope do
       setScope inside
@@ -358,6 +367,7 @@ takeSnapshot index file version text result printed metas = do
       syms <- documentSymbols file ti (iModuleName iface) own
       types <- newBoundTypes record file (map snd own) (M.elems (signature ^. sigSections)) [cl | (_, _, cl) <- clauses]
       pure (found <> renamed, syms, types)
+    scopes <- newCheckedScopes (crSource result)
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
       ctx <- goalContext record file ii
@@ -380,8 +390,7 @@ takeSnapshot index file version text result printed metas = do
         , snapGoals = goals
         , snapMetas = metas
         , snapDiagnostics = diags
-        , snapScope = scopeEntries inside
-        , snapQualified = qualifiedEntries inside
+        , snapScopes = Just scopes
         , snapSymbols = symbols
         , snapModuleFiles = modules
         , snapImports = imports
@@ -438,15 +447,29 @@ data BoundTypes = BoundTypes
 instance NFData BoundTypes where
   rnf BoundTypes {} = ()
 
+-- | The scopes in a checked module, found when they are first asked for.
+newtype CheckedScopes = CheckedScopes {checkedScopes :: IO Scopes}
+
+instance NFData CheckedScopes where
+  rnf CheckedScopes {} = ()
+
+newCheckedScopes :: Source -> TCM CheckedScopes
+newCheckedScopes src = do
+  checked <- getTC
+  liftIO (CheckedScopes . ($ ()) <$> remembering (\() -> computedIn checked mempty (scopesOf src)))
+
+-- | The result of some work in a copy of a state, or the given one if the
+--   work fails.
+computedIn :: NFData a => TCState -> a -> TCM a -> IO a
+computedIn st failed act = either (const failed) id <$> synchronous (evaluate . force =<< inCopyOf st act)
+
 newBoundTypes :: Record -> FilePath -> [Definition] -> [Section] -> [Clause] -> TCM BoundTypes
 newBoundTypes record file defs sections clauses = do
   checked <- getTC
-  let printing :: NFData a => a -> TCM a -> IO a
-      printing failed act = either (const failed) id <$> synchronous (evaluate . force =<< inCopyOf checked act)
   liftIO $
     BoundTypes
-      <$> remembering (printing Nothing . typeAtSite record file defs sections clauses)
-      <*> remembering (\n -> printing [] (maybe (pure []) (telescopeTypes record . telToList . clauseTel) (clauses !? n)))
+      <$> remembering (computedIn checked Nothing . typeAtSite record file defs sections clauses)
+      <*> remembering (\n -> computedIn checked [] (maybe (pure []) (telescopeTypes record . telToList . clauseTel) (clauses !? n)))
 
 remembering :: Ord k => (k -> IO a) -> IO (k -> IO a)
 remembering act = do
@@ -558,26 +581,6 @@ renamedNames record scope unresolved = do
     Nothing -> pure Nothing
   pure (M.fromList (catMaybes found))
 
--- | The names each module path in scope exports, for completion after
---   @Path.@: the modules in scope and, through them, their exported
---   submodules (as in @A.B.@).
-qualifiedEntries :: ScopeInfo -> M.Map T.Text [Entry]
-qualifiedEntries scope = M.fromListWith (\_ old -> old) (go Set.empty [(T.pack (prettyShow c), m) | (c, ms) <- M.toList (nsModules (everythingInScope scope)), m <- take 1 (F.toList ms)])
-  where
-    modules = scope ^. scopeModules
-    go _ [] = []
-    go seen ((path, m) : rest)
-      | Set.member (amodName m) seen = go seen rest
-      | Just sc <- M.lookup (amodName m) modules =
-          let subs = [(path <> "." <> T.pack (prettyShow c), sub) | (c, ms) <- M.toList (exportedNamesInScope sc :: ModulesInScope), sub <- take 1 (F.toList ms)]
-           in (path, entries sc) : go (Set.insert (amodName m) seen) (rest <> subs)
-      | otherwise = go seen rest
-    entries sc =
-      [ Entry (T.pack (prettyShow cn)) (nameKindText (anameKind a)) (T.pack (prettyShow (anameName a)))
-      | (cn, as) <- M.toList (exportedNamesInScope sc :: NamesInScope)
-      , a <- take 1 (F.toList as)
-      ]
-
 failedSnapshot :: FilePath -> Int32 -> T.Text -> TCErr -> HighlightingInfo -> Maybe Snapshot -> TCM Snapshot
 failedSnapshot file version text err shown previous = do
   modules <- moduleFiles
@@ -621,8 +624,7 @@ failedSnapshot file version text err shown previous = do
       , snapGoals = []
       , snapMetas = []
       , snapDiagnostics = errDiag : diags
-      , snapScope = maybe [] snapScope previous
-      , snapQualified = maybe M.empty snapQualified previous
+      , snapScopes = Nothing
       , snapSymbols = maybe [] snapSymbols previous
       , snapModuleFiles = modules
       , snapImports = loaded <> failing <> maybe Set.empty snapImports previous
@@ -797,47 +799,24 @@ nameInfos record index modules own wanted = do
     ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure (Printed "" [])
     pure (DefSite m (M.lookup m modules) pos, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
 
+isField :: Defn -> Bool
+isField = \case
+  Function {funProjection = Right p} -> isJust (projProper p)
+  _ -> False
+
 kindOf :: Defn -> T.Text
 kindOf = \case
   Axiom {} -> "postulate"
   DataOrRecSig {} -> "data or record signature"
   GeneralizableVar {} -> "generalizable variable"
   AbstractDefn {} -> "abstract definition"
-  Function {funProjection = Right p} | isJust (projProper p) -> "field"
+  d | isField d -> "field"
   Function {} -> "function"
   Datatype {} -> "data"
   Record {} -> "record"
   Constructor {} -> "constructor"
   Primitive {} -> "primitive"
   PrimitiveSort {} -> "primitive sort"
-
-scopeEntries :: ScopeInfo -> [Entry]
-scopeEntries scope =
-  [ Entry (T.pack (prettyShow c)) (nameKindText (anameKind a)) (T.pack (prettyShow (anameName a)))
-  | (c, as) <- M.toList (nsNames (everythingInScope scope))
-  , a <- take 1 (foldr (:) [] as)
-  ]
-    <> [ Entry (T.pack (prettyShow c)) "module" (T.pack (prettyShow (amodName m)))
-       | (c, ms) <- M.toList (nsModules (everythingInScope scope))
-       , m <- take 1 (foldr (:) [] ms)
-       ]
-
-nameKindText :: KindOfName -> T.Text
-nameKindText = \case
-  ConName -> "constructor"
-  CoConName -> "constructor"
-  FldName -> "field"
-  PatternSynName -> "pattern synonym"
-  GeneralizeName -> "generalizable variable"
-  DisallowedGeneralizeName -> "generalizable variable"
-  MacroName -> "macro"
-  QuotableName -> "name"
-  DataName -> "data"
-  RecName -> "record"
-  FunName -> "function"
-  AxiomName -> "postulate"
-  PrimName -> "primitive"
-  OtherDefName -> "definition"
 
 data Place = AtTop | Under A.QName | InModule A.ModuleName
   deriving stock (Eq, Ord)

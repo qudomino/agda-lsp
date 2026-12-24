@@ -52,6 +52,7 @@ library
     AgdaLsp.Library
     AgdaLsp.Project
     AgdaLsp.Render
+    AgdaLsp.Scope
     AgdaLsp.SiteIndex
     AgdaLsp.Server
     AgdaLsp.Snapshot

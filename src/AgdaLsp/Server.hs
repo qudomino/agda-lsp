@@ -31,6 +31,7 @@ import AgdaLsp.Keywords (keywords)
 import AgdaLsp.Library
 import AgdaLsp.Project (Closed (..), Indexed (..), closedModule, isPlainName, sourceFiles)
 import Agda.Utils.Hash (Hash)
+import AgdaLsp.Scope (Entry (..), LineStarts, lineStarts, namesUnder, unqualifiedNames)
 import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
@@ -237,18 +238,17 @@ handlers srv =
           respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
-        vf <- getVirtualFile (toNormalizedUri (p ^. L.textDocument . L.uri))
-        onLibrary srv (p ^. L.textDocument . L.uri) (\args file ti -> liftIO (libraryCompletions args file ti (p ^. L.position)) >>= respond . Right . InL) $ anySnapshot srv (p ^. L.textDocument . L.uri) \found -> do
-          let current = indexText . virtualFileText <$> vf
-          prefix <- case (uriToFilePath (p ^. L.textDocument . L.uri), current <|> (snapText <$> found)) of
-            (Just file, Just ti) -> liftIO (importedPrefix file ti (p ^. L.position))
-            _ -> pure Nothing
-          case (found, prefix) of
-            (Just s, Just prefix) -> liftIO (moduleItems (snapIncludeDirs s) prefix) >>= respond . Right . InL
-            (Nothing, _) -> respond (Right (InL (keywordItems (srvKeywords srv))))
-            (Just s, Nothing) -> inBackground do
-              variables <- liftIO (variablesAt s (positionToOffset (snapText s) (p ^. L.position)))
-              respond (Right (InL (completions (srvKeywords srv) s variables current (p ^. L.position))))
+            uri = p ^. L.textDocument . L.uri
+        onLibrary srv uri (\args file ti -> liftIO (libraryCompletions args file ti (p ^. L.position)) >>= respond . Right . InL) $ anySnapshot srv uri \_ -> do
+          found <- storedSnapshot srv uri
+          case (found, uriToFilePath uri) of
+            (Just s, Just file) -> inBackground do
+              cursor <- liftIO (cursorAt file (snapText s) (positionToOffset (snapText s) (p ^. L.position)))
+              items <- liftIO case importedPrefix cursor of
+                Just prefix -> moduleItems (snapIncludeDirs s) prefix
+                Nothing -> completions (srvKeywords srv) s (cursorLines cursor) (p ^. L.position)
+              respond (Right (InL items))
+            _ -> respond (Right (InL (keywordItems (srvKeywords srv))))
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
@@ -1239,23 +1239,36 @@ blankItem label = CompletionItem label Nothing Nothing Nothing Nothing Nothing N
 keywordItems :: [T.Text] -> [CompletionItem]
 keywordItems ks = [blankItem k & L.kind ?~ CompletionItemKind_Keyword | k <- ks]
 
-importedPrefix :: FilePath -> TextIndex -> Position -> IO (Maybe T.Text)
-importedPrefix file ti pos = do
-  let before = T.take (positionToOffset ti pos - 1) (indexedText ti)
-      partial = T.takeWhileEnd (not . isSpace) before
-      preceding = T.dropEnd (T.length partial) before
+-- | What is typed before an offset: the text since the last space, and the
+--   tokens before it, or none if that text cannot be split into tokens.
+data Cursor = Cursor T.Text [AT.Token] T.Text
+
+cursorAt :: FilePath -> TextIndex -> Int -> IO Cursor
+cursorAt file ti offset = do
+  let before = T.take (offset - 1) (indexedText ti)
+      part = T.takeWhileEnd (not . isSpace) before
+      preceding = T.dropEnd (T.length part) before
   fp <- FileName.absolute file
   (lexed, _) <- runPMIO (Compat.parseTokens False (P.mkRangeFile fp Nothing) (T.unpack preceding))
-  pure case lexed of
-    Right ((tokens, _), _)
-      | AT.TokKeyword AT.KwImport i : _ <- reverse [t | t <- tokens, not (eof t)]
-      , T.all isSpace (T.drop (fromIntegral (P.posPos (P.iEnd i)) - 1) preceding) ->
-          Just partial
-    _ -> Nothing
+  pure (Cursor part (either (const []) (filter (not . eof) . fst . fst) lexed) preceding)
   where
     eof = \case
       AT.TokEOF {} -> True
       _ -> False
+
+importedPrefix :: Cursor -> Maybe T.Text
+importedPrefix (Cursor part tokens preceding) = case reverse tokens of
+  AT.TokKeyword AT.KwImport i : _ | T.all isSpace (T.drop (fromIntegral (P.posPos (P.iEnd i)) - 1) preceding) -> Just part
+  _ -> Nothing
+
+-- | Where the lines typed so far start, the last one with the part being
+--   typed if nothing comes before that.
+cursorLines :: Cursor -> LineStarts
+cursorLines (Cursor _ tokens preceding)
+  | T.all isSpace line = lineStarts tokens <> [(T.length preceding + 1, T.length line + 1)]
+  | otherwise = lineStarts tokens
+  where
+    line = T.takeWhileEnd (/= '\n') preceding
 
 moduleItems :: [FilePath] -> T.Text -> IO [CompletionItem]
 moduleItems dirs prefix = do
@@ -1275,27 +1288,27 @@ moduleItems dirs prefix = do
     , not (T.null name)
     ]
 
-completions :: [T.Text] -> Snapshot -> [(T.Text, Maybe T.Text)] -> Maybe TextIndex -> Position -> [CompletionItem]
-completions ks s variables current pos =
-  case qualifier of
-    Just alias | Just entries <- M.lookup alias (snapQualified s) -> map completionItem entries
-    _ -> keywordItems ks <> map completionItem (snapScope s) <> locals
+completions :: [T.Text] -> Snapshot -> LineStarts -> Position -> IO [CompletionItem]
+completions ks s starts pos = do
+  scope <- scopeBefore s starts offset
+  qualified <- maybe (pure Nothing) (uncurry namesUnder) ((,) <$> qualifier <*> scope)
+  case qualified of
+    Just names -> pure (map completionItem names)
+    Nothing -> do
+      variables <- variablesAt s scope offset
+      pure (keywordItems ks <> maybe defined (map completionItem . unqualifiedNames) scope <> map variableItem variables)
   where
-    ti = fromMaybe (snapText s) current
+    ti = snapText s
+    offset = positionToOffset ti pos
     Position l _ = pos
-    before = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
+    before = sliceOffsets ti (positionToOffset ti (Position l 0)) offset
     word = T.dropWhile (== '.') (T.takeWhileEnd (\ch -> ch /= ' ' && ch `notElem` ("(){}[];@\"" :: String)) before)
     qualifier = if "." `T.isInfixOf` word then Just (T.dropWhileEnd (/= '.') word & T.dropEnd 1) else Nothing
+    variableItem (x, ty) = blankItem x & L.kind ?~ CompletionItemKind_Variable & L.detail .~ ty
     defined =
-      [ sliceOffsets (snapText s) (tokFrom t) (tokTo t)
-      | t <- IM.elems (snapTokens s)
-      , tokHere t
-      , Just (Asp.Name (Just k) _) <- [tokAspect t]
-      , k /= Asp.Bound
+      [ blankItem x & L.kind ?~ CompletionItemKind_Function
+      | x <- S.toList (S.fromList [sliceOffsets ti (tokFrom t) (tokTo t) | t <- IM.elems (snapTokens s), tokHere t, Just (Asp.Name (Just k) _) <- [tokAspect t], k /= Asp.Bound])
       ]
-    locals =
-      [ (blankItem x) & L.kind ?~ CompletionItemKind_Variable & L.detail .~ ty | (x, ty) <- M.toList (M.fromList variables) ]
-        <> [ (blankItem x) & L.kind ?~ CompletionItemKind_Function | x <- S.toList (S.fromList defined) ]
 
 completionItem :: Entry -> CompletionItem
 completionItem e = blankItem (entryName e) & L.kind ?~ kind & L.detail ?~ (entryKind e <> " " <> entryQualified e)

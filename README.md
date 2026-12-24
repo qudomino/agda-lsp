@@ -15,6 +15,8 @@ may have installed.
 
 - Files are checked as you type, without saving. While there is an error, the
   goals and types of the last successful check stay available.
+- In a test on a large file, the results of most edits arrived a little sooner than
+  in the Emacs mode. [Performance](docs/performance.md) gives the times.
 - The goals panel shows the goal under the cursor and its context.
 - Give, refine, case split, auto and the other commands run Agda's own code.
 - Hovers, go to definition, references, rename, completion and an outline work

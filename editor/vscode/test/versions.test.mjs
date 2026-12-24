@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-const { distinctServers, findVersionFile, idOf, matchedAgda, resolve } = createRequire(import.meta.url)("../out/versions.js");
+const { distinctServers, expandHome, findVersionFile, idOf, matchedAgda, resolve } = createRequire(import.meta.url)("../out/versions.js");
 
 assert.equal(idOf("2.9.0-a0fa0bc"), "a0fa0bc");
 assert.equal(idOf("2.9.0"), "2.9.0");
@@ -78,4 +78,8 @@ assert.equal(matchedAgda({ agdaVersion: "", versionScope: 0, agda: "/a/agda-2.9"
   assert.deepEqual(listed.map((s) => [s.id, s.aliases]), [["2.9.0", ["da046d6"]], ["2.8.0", ["3d04bac"]], ["bb9e13d", []]], "each server once, under its release, newest first");
   fs.rmSync(dir, { recursive: true });
 }
+assert.equal(expandHome("~/.local/bin/agda-lsp"), path.join(os.homedir(), ".local/bin/agda-lsp"));
+assert.equal(expandHome("agda-lsp"), "agda-lsp");
+assert.equal(expandHome("/opt/~/agda-lsp"), "/opt/~/agda-lsp");
+
 console.log("versions: passed");

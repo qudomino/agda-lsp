@@ -11,7 +11,7 @@ import { codeHtml, HoverSegment, rowsHtml } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { editedRegion, firstHoleIn, followRegion, Region } from "./editRegion";
 import { agdaStyles, Style } from "./themeColours";
-import { ancestors, distinctServers, findVersionFile, idOf, installedServers, matchedAgda, output, resolve, Server, Settings, versionFileName } from "./versions";
+import { ancestors, distinctServers, expandHome, findVersionFile, idOf, installedServers, matchedAgda, output, resolve, Server, Settings, versionFileName } from "./versions";
 
 let client: LanguageClient | undefined;
 let view: GoalView | undefined;
@@ -97,6 +97,10 @@ function setInWorkspace(key: string): boolean {
   return Boolean(inspected?.workspaceValue || inspected?.workspaceFolderValue);
 }
 
+function pathSetting(key: string, otherwise: string): string {
+  return expandHome(config().get<string>(key, otherwise));
+}
+
 function specificity(key: string): number {
   const inspected = config().inspect<string>(key);
   if (inspected?.workspaceFolderValue !== undefined) return 3;
@@ -108,9 +112,9 @@ function specificity(key: string): number {
 function settings(): Settings {
   const agdaVersion = config().get<string>("agdaVersion", "");
   const configured = {
-    serverPath: config().get<string>("server.path", "agda-lsp"),
+    serverPath: pathSetting("server.path", "agda-lsp"),
     agdaVersion,
-    agda: matchedAgda({ agdaVersion, versionScope: specificity("agdaVersion"), agda: config().get<string>("agda", ""), agdaScope: specificity("agda") }),
+    agda: matchedAgda({ agdaVersion, versionScope: specificity("agdaVersion"), agda: pathSetting("agda", ""), agdaScope: specificity("agda") }),
     env: config().get<Record<string, string>>("server.env", {}),
   };
   if (setInWorkspace("agda") || setInWorkspace("agdaVersion")) return configured;
@@ -174,7 +178,7 @@ async function richHover(document: vscode.TextDocument, position: vscode.Positio
 }
 
 async function build(id: string): Promise<void> {
-  const source = config().get<string>("sourceDirectory", "");
+  const source = pathSetting("sourceDirectory", "");
   if (!source) {
     void vscode.window.showErrorMessage(`Set agda-lsp.sourceDirectory to the agda-lsp repository, or run scripts/install.sh --agda ${id} --no-extension there.`);
     return;
@@ -193,7 +197,7 @@ async function build(id: string): Promise<void> {
 
 async function chooseAgda(): Promise<void> {
   const servers = await Promise.all(
-    distinctServers(installedServers(config().get<string>("server.path", "agda-lsp"))).map(async (s) => ({
+    distinctServers(installedServers(pathSetting("server.path", "agda-lsp"))).map(async (s) => ({
       ...s,
       agda: /^\d+\.\d+/.test(s.id)
         ? undefined
@@ -223,7 +227,7 @@ async function chooseAgda(): Promise<void> {
         }
       },
     })),
-    { label: "Default", description: config().get<string>("server.path", "agda-lsp"), action: () => set("", "") },
+    { label: "Default", description: pathSetting("server.path", "agda-lsp"), action: () => set("", "") },
   ];
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (current && !current.versionFile && current.label && folder?.uri.scheme === "file" && !setInWorkspace("agda") && !setInWorkspace("agdaVersion")) {

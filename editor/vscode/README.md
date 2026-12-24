@@ -11,10 +11,11 @@ You have to build the server from source. The script that does this installs the
 extension as well, as [the repository
 explains](https://github.com/qudomino/agda-lsp#installation).
 
-If VS Code does not find the server, set `agda-lsp.server.path` to its full path,
-which is normally `~/.local/bin/agda-lsp` with `~` written out. If you also have
-the extension `banacorn.agda-mode`, disable one of the two, since both handle
-`.agda` files.
+If VS Code does not find the server, set `agda-lsp.server.path` to
+`~/.local/bin/agda-lsp`.
+
+If you also have the extension `banacorn.agda-mode`, disable one of the two, since
+both handle `.agda` files.
 
 ## The goals panel
 

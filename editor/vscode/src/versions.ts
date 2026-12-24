@@ -28,6 +28,10 @@ export interface Settings {
 
 export const versionFileName = ".agda-version";
 
+export function expandHome(file: string): string {
+  return file === "~" || file.startsWith("~/") ? path.join(os.homedir(), file.slice(1)) : file;
+}
+
 export function ancestors(dir: string): string[] {
   const dirs = [path.resolve(dir)];
   while (path.dirname(dirs[dirs.length - 1]) !== dirs[dirs.length - 1]) dirs.push(path.dirname(dirs[dirs.length - 1]));

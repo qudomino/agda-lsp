@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
+import { cancellable } from "./cancellable";
 import { Decorations } from "./decorations";
 import { agdaLanguages, GoalView, Goals, isAgda, openDefinition, PanelSettings, Printing, printingOptions } from "./panel";
 import { codeHtml, HoverSegment, rowsHtml } from "./hoverHtml";
@@ -16,6 +17,7 @@ let client: LanguageClient | undefined;
 let view: GoalView | undefined;
 let decorations: Decorations | undefined;
 let state: vscode.Memento | undefined;
+let titles = new Map<string, string>();
 
 function currentRewrite(): Rewrite {
   return state?.get<Rewrite>("agda-lsp.rewrite") ?? config().get<Rewrite>("rewrite", "Simplified");
@@ -379,7 +381,8 @@ async function run(command: string, args: Args = {}): Promise<void> {
   if (!editor || !client?.isRunning()) return;
   view?.show(false);
   const edit = movesToNewHole.has(command) ? trackEdit(editor.document) : undefined;
-  const result = await client.sendRequest<{ edited?: boolean } | null>("workspace/executeCommand", {
+  const c = client;
+  const request = {
     command: "agda.run",
     arguments: [
       {
@@ -393,7 +396,10 @@ async function run(command: string, args: Args = {}): Promise<void> {
         flag: args.flag ?? false,
       },
     ],
-  });
+  };
+  const name = clientCommand(command);
+  const result = await cancellable(titles.get(`agda-lsp.${name}`) ?? name, (token) => c.sendRequest<{ edited?: boolean } | null>("workspace/executeCommand", request, token));
+  if (result === undefined) view?.refreshSoon();
   if (edit) void moveToNewHole(editor, edit, result?.edited === true);
 }
 
@@ -541,17 +547,20 @@ async function setRewrite(): Promise<void> {
   }
 }
 
+const clientCommands: Record<string, string> = {
+  autoOne: "auto",
+  autoAll: "auto",
+  solveOne: "solve",
+  solveAll: "solve",
+  refineOrIntro: "refine",
+  inferToplevel: "infer",
+  computeToplevel: "compute",
+  moduleContentsToplevel: "moduleContents",
+  whyInScopeToplevel: "whyInScope",
+};
+
 function clientCommand(server: string): string {
-  switch (server) {
-    case "autoOne":
-      return "auto";
-    case "solveOne":
-      return "solve";
-    case "refineOrIntro":
-      return "refine";
-    default:
-      return server;
-  }
+  return clientCommands[server] ?? server;
 }
 
 function copyHelper(display: unknown): void {
@@ -570,6 +579,7 @@ export interface Api {
 
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   state = context.workspaceState;
+  titles = new Map((context.extension.packageJSON as { contributes: { commands: { command: string; title: string }[] } }).contributes.commands.map((c) => [c.command, c.title]));
   view = new GoalView(context.extensionUri, () => client, panelSettings, {
     rewrite: (value) => choose("rewrite", value),
     computeMode: (value) => choose("computeMode", value),

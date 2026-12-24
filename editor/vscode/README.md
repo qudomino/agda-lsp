@@ -71,6 +71,9 @@ A command for a goal uses the text in the hole, and asks for an expression if it
 needs one and the hole is empty. *Infer type*, *Compute normal form*, *Module
 contents* and *Why in scope* also work outside a goal.
 
+If a command runs for more than a second, a notification lets you cancel it.
+*Abort* cancels every command and check.
+
 On macOS, Ctrl+Space normally selects the previous input source, so
 `C-c C-SPC` does not arrive. Turn that shortcut off in System Settings →
 Keyboard → Keyboard Shortcuts → Input Sources.

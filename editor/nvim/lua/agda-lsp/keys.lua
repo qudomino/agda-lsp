@@ -89,6 +89,9 @@ end
 function M.map(bufnr)
   local options = config.options()
   if not options.keybindings then return end
+  if vim.api.nvim_buf_call(bufnr, function() return vim.fn.maparg("K", "n") end) == "" then
+    vim.keymap.set("n", "K", function() require("agda-lsp").hover() end, { buffer = bufnr, silent = true, desc = "Agda: hover" })
+  end
   for _, chord in ipairs(M.chords) do
     local lhs, command = chord[1], chord[2]
     vim.keymap.set({ "n", "i" }, lhs, function()

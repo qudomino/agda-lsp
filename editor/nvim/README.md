@@ -63,10 +63,10 @@ marked `earlier text` once the file has changed. These keys work in the panel:
 
 ## Hover
 
-`K` in an Agda file is Neovim's own hover, which shows types without colours. To
-see them coloured and with links to definitions, map a key to
-`require("agda-lsp").hover()`. Press it a second time to move into the window,
-where `<CR>` goes to the definition of a name.
+`K` in an Agda file shows the type of the name under the cursor, unless you have
+mapped `K` yourself. Press it a second time to move into the window, where `<CR>`
+goes to the definition of a name. With `keybindings = false`, `K` is Neovim's own
+hover, without colours or links; `require("agda-lsp").hover()` shows this one.
 
 ## Options
 

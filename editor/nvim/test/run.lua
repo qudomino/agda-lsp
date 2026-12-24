@@ -119,6 +119,42 @@ test("every chord of the VS Code extension runs the same command", function()
   end)
 end)
 
+test("K shows the coloured hover, unless the user mapped it or turned the keys off", function()
+  local function mapping(options, before)
+    local description
+    withChild(options, function(child)
+      child:lua([[require("agda-lsp.client").attach = function() end]])
+      child:lua(before or "")
+      child:edit("Goals.agda")
+      description = child:lua([[return vim.fn.maparg("K", "n", false, true).desc or ""]])
+    end)
+    return description
+  end
+  equal("Agda: hover", mapping())
+  equal("", mapping({ keybindings = false }))
+  equal("mine", mapping(nil, [[vim.keymap.set("n", "K", "k", { desc = "mine" })]]))
+  equal("mine", mapping(nil, [[
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = "agda",
+      callback = function() vim.keymap.set("n", "K", "k", { buffer = 0, desc = "mine" }) end,
+    })
+  ]]))
+  withChild(nil, function(child)
+    child:edit("Goals.agda")
+    child:waitPanel("?3 : ℕ")
+    child:cursorOn("double n = {!")
+    child:keys("K")
+    child:waitFor("the coloured hover", function()
+      return child:lua([[
+        for _, win in ipairs(vim.api.nvim_list_wins()) do
+          local buf = vim.api.nvim_win_get_buf(win)
+          if vim.b[buf].agdaHover then return vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:find("ℕ → ℕ", 1, true) ~= nil end
+        end
+      ]])
+    end)
+  end)
+end)
+
 test("literate files and library files have their own filetypes and syntax", function()
   withChild({ server = { path = "/bin/cat" } }, function(child)
     child:lua([[require("agda-lsp.client").attach = function() end]])

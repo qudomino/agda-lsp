@@ -31,29 +31,22 @@ Open an Agda file, and the panel appears on the right. If Neovim reports that
 ## Keys and commands
 
 The keys are [the same as in VS Code](../vscode/README.md#keys), in normal and
-insert mode. There are two things to know about them:
+insert mode. `C-,`, `C-.`, `C-;`, `C-=` and `C-?` reach Neovim only in a terminal
+with the kitty keyboard protocol, such as Ghostty, kitty, WezTerm or foot.
 
-- `C-,`, `C-.`, `C-;`, `C-=` and `C-?` reach Neovim only in a terminal with the
-  kitty keyboard protocol, such as Ghostty, kitty, WezTerm or foot.
-- A `C-c` on its own in insert mode takes effect only after `timeoutlen`, since
-  Neovim waits for the rest of the keys.
-
-The Emacs mode's prefix `C-u` is `<leader>u` in normal mode, and has the same
-effect on each command. For example, `<leader>u<leader>u C-c C-,` shows the goal
-normalised.
+The Emacs mode's prefix `C-u` is `<leader>u` in normal mode. For example,
+`<leader>u<leader>u C-c C-,` shows the goal normalised.
 
 `:Agda NAME` runs any command, and completes its name. Some have no key, such as
-`:Agda settings`, which chooses how types are printed, and `:Agda checkProject`.
-An expression can follow the name, as in `:Agda makeCase n`. The panel names a
-command that runs for more than a second, and `:Agda cancel` stops it. To map
-keys of your own, set `keybindings = false` and use `<Cmd>Agda give<CR>`.
+`:Agda settings`, which chooses how types are printed, `:Agda checkProject`, and
+`:Agda cancel`, which stops the running command. To map keys of your own, set
+`keybindings = false` and use `<Cmd>Agda give<CR>`.
 
 ## The goals panel
 
-The panel shows the goal under the cursor with its context, then the other
-goals, the errors, and the output of the last command. An error of a command
-disappears when you edit the file or move to another goal. Other output stays,
-marked `earlier text` once the file has changed. These keys work in the panel:
+The panel shows the goal under the cursor with its context, then the other goals,
+the errors, and the output of the last command. That output is marked `earlier
+text` once you have changed the file. These keys work in the panel:
 
 | Key | |
 |---|---|
@@ -67,8 +60,8 @@ marked `earlier text` once the file has changed. These keys work in the panel:
 
 `K` in an Agda file shows the type of the name under the cursor, unless you have
 mapped `K` yourself. Press it a second time to move into the window, where `<CR>`
-goes to the definition of a name. With `keybindings = false`, `K` is Neovim's own
-hover, without colours or links; `require("agda-lsp").hover()` shows this one.
+goes to the definition of a name. With `keybindings = false`, map a key to
+`require("agda-lsp").hover()` to get this hover.
 
 ## Options
 
@@ -112,15 +105,11 @@ projectSettings = function(root)
 end
 ```
 
-You can also choose the version with `:Agda chooseAgda`, or with a file in the
-project. The page on [Agda versions](../../docs/agda-versions.md) explains how.
-For a status line, `require("agda-lsp").status()` returns the version in use.
-
-The highlight groups for the marks and the panel are in
-`lua/agda-lsp/highlights.lua`.
+The page on [Agda versions](../../docs/agda-versions.md) explains the other ways
+to choose a version. For a status line, `require("agda-lsp").status()` returns the
+version in use. The highlight groups are in `lua/agda-lsp/highlights.lua`.
 
 ## Limitations
 
-The limitations are those of the server, listed in the [main
-README](../../README.md#limitations). In particular, you need another plugin to
-type Unicode symbols.
+The [main README](../../README.md#limitations) lists them. In particular, you
+need another plugin to type Unicode symbols.

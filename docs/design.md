@@ -1,8 +1,7 @@
 # Design
 
-This document explains how agda-lsp works, for a programmer who is about to
-change it. [development.md](development.md) says how to build and test it, and
-which files a typical change touches.
+How agda-lsp works, for a programmer who is about to change it.
+[Development](development.md) says how to build and test it.
 
 ## Overview
 
@@ -27,10 +26,10 @@ flowchart LR
 ```
 
 The server is linked with Agda as a library. It checks the text of each open
-document and copies what the editor may ask for into a *snapshot*: the
-highlighting, the types of names, the goals, the diagnostics and so on. Most
-requests are answered from the snapshot, without waiting for Agda. Goal commands
-do need Agda, and take turns with the checks.
+document and copies what the editor may ask for into a *snapshot*, such as the
+highlighting, the types of names and the goals. Most requests are answered from
+the snapshot, without waiting for Agda. Goal commands do need Agda, and take turns
+with the checks.
 
 | Module in `src/AgdaLsp` | Contents |
 |---|---|
@@ -49,43 +48,30 @@ do need Agda, and take turns with the checks.
 
 ## Agda's state and threads
 
-Agda's interactive mode has one global state, so only one piece of work can use
-Agda at a time. `Session` guards the state with a lock. It also saves a copy of
-the state for each open document, which `inDocument` restores before it runs
-some work. A command in file A after a check of file B therefore continues from
-A's state, and A is not checked again.
+Agda's interactive mode has one global state, so only one piece of work can use it
+at a time. `Session` guards it with a lock, and saves a copy for each open
+document. `inDocument` restores that copy, so a command in one file can follow a
+check of another without checking the first again. The types of variables and the
+scopes for completion are computed in a copy, without the lock (`inCopyOf`).
 
-The types of variables and the scopes for completion are computed without the
-lock, in a copy of the state (`inCopyOf`), so that they do not wait for a check.
-
-The handlers run one after another on the thread that reads the messages, so
-they must return quickly. Anything that uses Agda or waits for a check runs on a
-thread of its own. There are three kinds of cancellable work:
+The handlers run one after another on the thread that reads the messages, so they
+must return quickly. Anything that uses Agda or waits for a check runs on a thread
+of its own:
 
 - *Checks*, at most one for each document. A new edit cancels the running one.
-- *Commands*. `$/cancelRequest` for its request cancels one command, with the
-  check that it started, if any. Once a command has sent its edits to the editor,
-  it can no longer be cancelled.
+- *Commands*, which `$/cancelRequest` cancels until they have sent their edits.
 - *Jobs*, such as printing the goal for the panel. A newer job of the same kind
-  cancels the older one, and so does any new check, so that no job waits behind
-  a long check.
+  cancels the older one, and so does any new check.
 
-`agda/abort` cancels all of them. The server cancels work by throwing an
-asynchronous exception into its thread, and then restores the state from before
-the work.
+Work is cancelled by an asynchronous exception in its thread, after which the
+state from before the work is restored.
 
-## A check, from edit to diagnostics
+## Checks
 
-1. The editor sends `textDocument/didChange`. If the edit is inside a hole, the
-   last snapshot is moved onto the new text, and nothing is checked.
-2. Otherwise `schedule` cancels the running check and starts a new one, which
-   first waits for the delay in the setting `debounce`.
-3. `check` takes the lock and restores the document's state. `loadText` parses
-   and checks the editor's text as if it were the file on disk.
-4. `takeSnapshot` copies the results out of the state, or `failedSnapshot` does
-   if there was an error. The lock is released.
-5. The server publishes the diagnostics and sends `agda/checked`.
-6. Every `?` is replaced by `{! !}` with an edit.
+An edit outside the holes schedules a check, after the delay in the setting
+`debounce`. `loadText` checks the editor's text as if it were the file on disk,
+and `takeSnapshot` copies out the results. An edit inside a hole only moves the
+snapshot onto the new text.
 
 Here a second edit arrives while the check of the first is running:
 
@@ -110,54 +96,39 @@ sequenceDiagram
   end
 ```
 
-With `checkOn` set to `load`, only *Load* and commands that edit the text start
-a check.
-
 Three details of `Agda.Session` are easy to break:
 
-- **Agda's cache of declarations.** Agda can skip the declarations before the
-  first one that changed, but it remembers this only for the last module
-  checked. The server keeps one such cache for each document. It discards the
-  cache of an interrupted check, because Agda cannot start from an incomplete
-  one.
-- **Interface files.** Agda writes an interface file after a check, but one for
-  unsaved text would not correspond to the file on disk. `checkText` therefore
-  puts the earlier interface file back, however the check ends.
-- **Copying the text.** `parseSourceText` passes Agda a copy (`T.copy`), since
-  Agda before 2.9.0 cannot write the interface file if the text is a slice of a
-  larger one.
+- **Agda's cache of declarations** lets it skip those before the first change, but
+  covers only the last module checked. The server therefore keeps one for each
+  document, and discards that of an interrupted check, which is incomplete.
+- **Interface files** must correspond to the file on disk. Agda writes one after
+  every check, so `checkText` puts the earlier one back if the text is unsaved.
+- **The text is copied** (`T.copy`) before Agda parses it. Agda before 2.9.0 cannot
+  write the interface file if the text is a slice of a larger one.
 
 Imported modules are read from disk. When a file changes there, the server
 checks the open documents that import it again.
 
 ## Snapshots
 
-A snapshot is evaluated data, except for `snapBoundTypes` and `snapScopes`. The
-types of names, goals and metas are printed after each successful check, and
-stored as text.
+A snapshot is evaluated data, with two exceptions that are computed when a hover
+or completion first needs them:
 
-The types of variables are printed only when a hover or completion asks for
-them, since a large module has thousands. For this, `snapBoundTypes` keeps the
-state that the check ended in, and remembers what it has printed. That state
-does not follow later edits. `snapMoved` records the edits, and converts
-positions between the checked text and the current one.
-
-A variable bound by a lambda or a `let` with no goal in its scope has no type in
-that state. When you hover over one, `probeType` checks the file again with a
-hole in place of the variable, and reads its type from the context of that hole.
-
-Agda does not keep the scopes inside a module after a check. The first completion
-therefore runs its scope checker again (`scopesOf`), which records a scope with
-each expression and declaration. `scopeAt` chooses among them, and uses the
-layout of the current text to find the block that a new line belongs to.
+- `snapBoundTypes` prints the types of variables, of which a large module has
+  thousands. It keeps the state that the check ended in, and `snapMoved` converts
+  positions between the checked text and the current one. A variable of a lambda
+  or `let` without a goal in its scope is not in that state, so `probeType` checks
+  the file again with a hole in its place.
+- `snapScopes` runs Agda's scope checker again, since Agda does not keep the scopes
+  inside a module. `scopeAt` chooses the scope for a position, and uses the layout
+  of the current text to find the block that a new line belongs to.
 
 ### Following edits
 
 A request that arrives during a check waits for it, but for at most one second
 after the check was due to start. It is then answered from the last snapshot,
-moved onto the current text by `remapSnapshot`. What lay inside a replaced
-region is dropped. During the first check of a document there is no snapshot
-yet, so requests wait until it ends.
+which `remapSnapshot` moves onto the current text, without what lay inside a
+replaced region.
 
 When a check fails, `withLastGood` fills in the goals and types from the last
 successful snapshot, and commands run on the state of that check
@@ -168,45 +139,30 @@ successful snapshot, and commands run on the state of that check
 Agda counts code points from 1. LSP counts from 0, and in UTF-16 code units, in
 which characters such as `𝔹` take two. `TextIndex` converts between them.
 
-Agda also converts line endings to `\n` when it reads a file. `agdaText` does
-the same to the editor's text, because otherwise the hashes in the interface
-files would not match the sources.
+Agda also converts line endings to `\n` when it reads a file. `agdaText` does the
+same, because otherwise the hashes in the interface files would not match.
 
 ## Commands
 
-The editor sends every command as `agda.run`. `runCommand` waits for the
-document's check, finds the goal under the cursor, and runs the function behind
-the Emacs mode, `runInteraction`. It turns Agda's answer into an edit, or into
-something for the panel to display.
+The editor sends every command as `agda.run`. `runCommand` waits for the check,
+finds the goal under the cursor, and runs the function behind the Emacs mode,
+`runInteraction`. It turns Agda's answer into an edit, or into something for the
+panel to display.
 
-Some commands need more than this:
-
-- *Solve* and *Auto* return solutions, which the server then gives to their
-  goals, so that Agda decides about parentheses.
-- *Case split* in a clause with `rewrite` gets invalid clauses from Agda ([issue
-  #513](https://github.com/agda/agda/issues/513)). `CaseSplit` repairs them.
-- *Compile* reads the file from disk, so the server refuses it while the text is
-  unsaved.
+*Solve* and *Auto* return solutions, which the server then gives to their goals, so
+that Agda decides about parentheses. *Case split* in a clause with `rewrite` gets
+invalid clauses from Agda ([issue #513](https://github.com/agda/agda/issues/513)),
+which `CaseSplit` repairs.
 
 ## The project
 
-The project of a file is every module in the include directories of its library,
-or below its root if it has no library file. *Check project*, references and
-rename load the modules that are not open as if they were imported, so Agda uses
-their interface files where these are up to date.
+The project of a file is every module in the include directories of its library, or
+below its root if it has no library file. *Check project*, references and rename
+load the modules that are not open as if they were imported, in an Agda state of
+their own. They release the lock between modules, so that the checks of open
+documents have their turn.
 
-This work has an Agda state of its own, and releases the lock between modules so
-that the checks of open documents have their turn.
-
-Rename refuses to run if the uses of the name in some module are unknown because
-of an error. It leaves alone the uses under another name, given by `renaming`.
-
-## Library files
-
-`Library` answers requests on `.agda-lib` files from the editor's text. The
-syntax errors come from Agda's own parser, which can only read a file, so the
-text is first written to a temporary one. The positions come from a small
-scanner that follows the layout rules of that parser.
+Rename refuses to run if an error hides the uses of the name in some module.
 
 ## The protocol
 
@@ -235,9 +191,8 @@ Commands are sent with `workspace/executeCommand`:
 | `agda.run` | `uri`, `position`?, `command`, `rewrite`?, `computeMode`?, `expr`?, `backend`?, `flag`? |
 | `agda.checkProject` | `uri` |
 
-The names for `command` are in `Commands.hs`, and `flag` stands for the prefix
-`C-u` before give and refine. A cancelled command is answered with the error
-`RequestCancelled`. The server also sends three notifications:
+The names for `command` are in `Commands.hs`, and `flag` stands for the prefix `C-u`
+before give and refine. The server also sends three notifications:
 
 | Notification | Contents |
 |---|---|
@@ -253,15 +208,12 @@ them itself.
 ## The editors
 
 The VS Code extension is in `editor/vscode/src`, and the Neovim plugin in
-`editor/nvim/lua/agda-lsp`. Both choose the server for the right version of
-Agda, by the same rules, in `versions.ts` and `versions.lua`. These two files
-have to be changed together.
+`editor/nvim/lua/agda-lsp`. Both choose the server for a project by the same rules,
+in `versions.ts` and `versions.lua`, which have to be changed together.
 
 In VS Code, the goals panel is a web page (`webview/panel.tsx`) that exchanges
-messages with `panel.ts`. VS Code does not tell extensions the colours of the
-theme, so `themeColours.ts` and `themeFiles.ts` read them from the theme's
-files.
+messages with `panel.ts`. VS Code does not tell extensions the colours of the theme,
+so `themeColours.ts` and `themeFiles.ts` read them from the theme's files.
 
 In Neovim, the files of one project share a server. Neovim watches only the
-project's directory, so the plugin itself tells the server when a file outside
-it is saved.
+project's directory, so the plugin tells the server when a file outside it is saved.

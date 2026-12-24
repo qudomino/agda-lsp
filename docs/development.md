@@ -1,15 +1,14 @@
 # Development
 
-This page says how to build and test agda-lsp, and which files a typical change
-touches. [design.md](design.md) explains how the parts work.
+How to build and test agda-lsp, and which files a typical change touches.
+[Design](design.md) explains how the parts work.
 
 ## Building
 
-`scripts/install.sh` builds and installs the server and the VS Code extension,
-from the tools listed in the [main README](../README.md#installation). Open
-editors restart their server when the installed file changes, so to try out a
-change to the server, run the script again. For a change to the extension,
-reload the VS Code window as well.
+`scripts/install.sh` builds and installs the server and the VS Code extension, from
+the tools listed in the [README](../README.md#installation). Open editors restart
+their server when it is installed again. After a change to the extension, reload the
+VS Code window. The Neovim plugin needs no build.
 
 To build the server without installing it:
 
@@ -20,9 +19,6 @@ cabal build exe:agda-lsp
 
 Agda records the git commit of the directory that it is compiled in. Without the
 variable, it would record a commit of agda-lsp.
-
-The Neovim plugin needs no build. Point your configuration at `editor/nvim` in
-your copy.
 
 ## Testing
 
@@ -40,12 +36,10 @@ To run only some of the server's tests, give a pattern:
 cabal test --test-show-details=direct --test-options='-p rename'
 ```
 
-One of these tests counts the bytes that the server allocates when it starts,
-opens a file, checks an edit, and answers hovers and a completion. It fails when
-one of them exceeds the figure recorded in `test/Work.hs` by more than a small
-margin. If it fails, look for work that need not be done. Raise the figure only
-for a feature that is worth the cost, in the same commit, and give the reason
-there. The test does not notice time spent waiting, such as for the disk.
+One of these tests counts the bytes that the server allocates for common work, such
+as opening a file and checking an edit. It fails when a figure in `test/Work.hs` is
+exceeded. First look for work that need not be done. Raise the figure only for a
+feature that is worth the cost, and give the reason in the commit.
 
 ## Common changes
 
@@ -62,14 +56,12 @@ there. The test does not notice time spent waiting, such as for the disk.
 
 ### Answering a request from the result of a check
 
-1. Add what you need to `Snapshot` in `src/AgdaLsp/Snapshot.hs`, and compute it
-   in `takeSnapshot`, as plain data. If that would print many types after every
-   check, print them when they are asked for instead, as `BoundTypes` does.
+1. Add what you need to `Snapshot`, and compute it in `takeSnapshot`. Do not print
+   many types after every check: print them when they are asked for, as
+   `BoundTypes` does.
 2. If it contains positions, move them in `remapSnapshotWith`.
-3. Decide what a failed check leaves of it, in `failedSnapshot` and
-   `withLastGood`.
-4. Answer the request in `handlers` in `src/AgdaLsp/Server.hs`, with
-   `fromSnapshot`.
+3. Decide what a failed check leaves of it, in `failedSnapshot` and `withLastGood`.
+4. Answer the request in `handlers` in `Server.hs`, with `fromSnapshot`.
 
 ### Adding a setting
 

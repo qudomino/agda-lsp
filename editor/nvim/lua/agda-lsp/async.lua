@@ -25,8 +25,10 @@ function M.await(start)
   return coroutine.yield()
 end
 
-function M.input(prompt)
-  return M.await(function(done) vim.ui.input({ prompt = prompt .. ": " }, done) end)
+function M.input(prompt, completion)
+  local answer = M.await(function(done) vim.ui.input({ prompt = prompt .. ": ", completion = completion }, done) end)
+  vim.api.nvim_echo({ { "" } }, false, {})
+  return answer
 end
 
 function M.select(items, opts)

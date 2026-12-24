@@ -27,7 +27,7 @@ function M.run(root)
     {
       label = "Match an agda executable…",
       run = function()
-        local path = async.await(function(done) vim.ui.input({ prompt = "agda executable: ", completion = "file" }, done) end)
+        local path = async.input("agda executable", "file")
         if path and path ~= "" then use(root, nil, path) end
       end,
     },

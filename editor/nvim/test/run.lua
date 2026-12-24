@@ -155,6 +155,26 @@ test("K shows the coloured hover, unless the user mapped it or turned the keys o
   end)
 end)
 
+test("a question leaves the message line once it is answered", function()
+  withChild(nil, function(child)
+    local function messageLine()
+      return vim.trim(child:lua([[
+        vim.cmd.redraw()
+        local cells = {}
+        for column = 1, vim.o.columns do cells[column] = vim.fn.screenstring(vim.o.lines, column) end
+        return table.concat(cells)
+      ]]))
+    end
+    child:lua([[
+      local async = require("agda-lsp.async")
+      vim.schedule(function() async.run(function() _G.answer = async.input("Variables") end) end)
+    ]])
+    child:keys("n<CR>")
+    child:waitFor("the answer", function() return child:lua("return _G.answer") == "n" end)
+    equal("", messageLine())
+  end)
+end)
+
 test("literate files and library files have their own filetypes and syntax", function()
   withChild({ server = { path = "/bin/cat" } }, function(child)
     child:lua([[require("agda-lsp.client").attach = function() end]])

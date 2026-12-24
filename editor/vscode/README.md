@@ -99,9 +99,9 @@ commands, bind a key with the normalisation that you want:
 }
 ```
 
-*Compile* asks for a backend each time, and the setting `agda-lsp.backend` has
-no effect at present. To skip the question, bind the command with an argument
-such as `{ "backend": "JS" }`.
+*Compile* asks for a backend each time, with the one in the setting
+`agda-lsp.backend` first. To skip the question, bind the command with an
+argument such as `{ "backend": "JS" }`.
 
 ## Settings
 

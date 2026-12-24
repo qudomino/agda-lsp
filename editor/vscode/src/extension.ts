@@ -374,6 +374,8 @@ async function goals(editor: vscode.TextEditor): Promise<Goals | undefined> {
 // agda-mode shows the results of these commands as they are when no prefix is given (agda2-mode.el, agda2-maybe-normalised-asis).
 const asIsWithoutPrefix = new Set(["helperFunction", "autoOne", "autoAll", "metas", "solveAll"]);
 
+const backends = ["GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX", "HTML"];
+
 const movesToNewHole = new Set(["give", "refineOrIntro", "elaborateGive", "intro", "autoOne", "makeCase"]);
 
 async function run(command: string, args: Args = {}): Promise<void> {
@@ -392,7 +394,7 @@ async function run(command: string, args: Args = {}): Promise<void> {
         rewrite: args.rewrite ?? (asIsWithoutPrefix.has(command) ? "AsIs" : currentRewrite()),
         computeMode: args.computeMode ?? currentComputeMode(),
         expr: args.expr,
-        backend: args.backend ?? config().get<string>("backend", "GHC"),
+        backend: args.backend,
         flag: args.flag ?? false,
       },
     ],
@@ -613,7 +615,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   register("searchAbout", topLevel("searchAbout", "Names and substrings to search for"));
   register("whyInScope", goalOrTopLevel("whyInScope", "whyInScopeToplevel", "Name"));
   register("compile", async (a?: Args) => {
-    const backend = a?.backend ?? (await vscode.window.showQuickPick(["GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX", "HTML"], { placeHolder: "Backend" }));
+    const backend = a?.backend ?? (await vscode.window.showQuickPick([...new Set([config().get<string>("backend", "GHC"), ...backends])], { placeHolder: "Backend" }));
     if (!backend) return;
     const editor = agdaEditor();
     if (editor?.document.isDirty) await editor.document.save();

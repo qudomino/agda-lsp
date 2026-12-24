@@ -184,5 +184,12 @@ const failing = await start("auto");
 failing.request.reject(new Error("a fault"));
 await assert.rejects(failing.finished, /a fault/, "another error is passed on");
 
+settings.backend = "HTML";
+const compiling = await start("compile");
+assert.deepEqual(picks, [["HTML", "GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX"]], "the list of backends starts with the one in the settings");
+assert.equal(compiling.request.backend, "HTML", "which Enter chooses");
+compiling.request.resolve(null);
+await compiling.finished;
+
 await extension.deactivate();
 console.log("commands: passed");

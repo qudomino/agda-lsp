@@ -235,7 +235,7 @@
         "agda-lsp.backend": {
           "type": "string",
           "default": "GHC",
-          "markdownDescription": "The backend *Compile* uses: `GHC`, `GHCNoMain`, `JS`, `LaTeX`, `QuickLaTeX`, `HTML`."
+          "markdownDescription": "The backend that *Compile* puts first in its list, so that Enter chooses it: `GHC`, `GHCNoMain`, `JS`, `LaTeX`, `QuickLaTeX` or `HTML`."
         },
         "agda-lsp.panel.followEditor": {
           "type": "boolean",

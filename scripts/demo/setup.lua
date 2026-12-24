@@ -7,3 +7,7 @@ vim.opt.shortmess:append("IF")
 vim.opt.laststatus = 0
 vim.opt.ruler = false
 vim.opt.showcmd = false
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "agda",
+  callback = function(args) vim.b[args.buf].completion = false end,
+})

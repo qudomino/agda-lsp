@@ -395,6 +395,22 @@ test("an error leaves the panel once it is out of date, and a result is then mar
   end)
 end)
 
+test("compile lists the configured backend first", function()
+  withChild({ backend = "LaTeX" }, function(child)
+    child:edit("Nat.agda")
+    child:waitPanel("Nat.agda  checked")
+    child:lua([[
+      vim.ui.select = function(items, _, done)
+        _G.offered = items
+        done(items[1])
+      end
+    ]])
+    child:keys("<C-c><C-x><C-c>")
+    child:waitFor("the compiled file", function() return vim.uv.fs_stat(child.root .. "/latex/Nat.tex") end)
+    equal({ "LaTeX", "GHC", "GHCNoMain", "JS", "QuickLaTeX", "HTML" }, child:lua("return _G.offered"))
+  end)
+end)
+
 test("a command ends when its server does", function()
   withChild(nil, function(child)
     child:edit("Slow.agda")

@@ -8,6 +8,8 @@ local M = {}
 -- agda-mode shows the results of these commands as they are when no prefix is given (agda2-mode.el, agda2-maybe-normalised-asis).
 local asIsWithoutPrefix = { helperFunction = true, autoOne = true, autoAll = true, metas = true, solveAll = true }
 
+local backends = { "GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX", "HTML" }
+
 local movesToNewHole = {
   give = true,
   refineOrIntro = true,
@@ -107,7 +109,7 @@ local function run(at, command, args)
         rewrite = args.rewrite or (asIsWithoutPrefix[command] and "AsIs") or settings.rewrite,
         computeMode = args.computeMode or settings.computeMode,
         expr = args.expr,
-        backend = args.backend or settings.backend,
+        backend = args.backend,
         flag = args.flag or false,
       },
     },
@@ -176,8 +178,9 @@ local withClient = {
     if args.expr then run(at, "searchAbout", args) end
   end,
   compile = function(at, args)
-    args.backend = args.expr
-      or async.select({ "GHC", "GHCNoMain", "JS", "LaTeX", "QuickLaTeX", "HTML" }, { prompt = "Backend" })
+    local default = config.forRoot(clients.rootOf(at.bufnr)).backend
+    local others = vim.tbl_filter(function(backend) return backend ~= default end, backends)
+    args.backend = args.expr or async.select({ default, unpack(others) }, { prompt = "Backend" })
     if not args.backend then return end
     args.expr = nil
     if vim.bo[at.bufnr].modified then

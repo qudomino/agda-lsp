@@ -87,7 +87,7 @@ These are the options of `setup` with their defaults:
   debounce = 300,           -- milliseconds without an edit before a check
   rewrite = "Simplified",   -- "AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"
   computeMode = "DefaultCompute", -- "HeadCompute", "IgnoreAbstract", "UseShowInstance"
-  backend = "GHC",          -- no effect at present: compile asks unless you name a backend
+  backend = "GHC",          -- the first in the list that compile shows
   keybindings = true,
   prefixKey = "<leader>u",  -- "" for none
   goalNumbers = true,       -- the number after each hole

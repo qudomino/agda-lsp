@@ -6,7 +6,7 @@ import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } f
 
 import { cancellable } from "./cancellable";
 import { Decorations } from "./decorations";
-import { agdaLanguages, GoalView, Goals, isAgda, openDefinition, PanelSettings, Printing, printingOptions } from "./panel";
+import { agdaLanguages, Display, GoalView, Goals, isAgda, openDefinition, PanelSettings, Printing, printingOptions } from "./panel";
 import { codeHtml, HoverSegment, rowsHtml } from "./hoverHtml";
 import { Lifecycle } from "./lifecycle";
 import { editedRegion, firstHoleIn, followRegion, Region } from "./editRegion";
@@ -321,7 +321,7 @@ async function start(): Promise<void> {
       decorations?.refreshVisible();
     });
     client.onNotification("agda/progress", (p: { uri: string; version: number; message?: string; done?: boolean }) => view?.progressed(p));
-    client.onNotification("agda/display", (p: { uri: string; display: unknown }) => {
+    client.onNotification("agda/display", (p: { uri: string; display: Display }) => {
       view?.showDisplay(p.uri, p.display);
       copyHelper(p.display);
     });
@@ -398,8 +398,11 @@ async function run(command: string, args: Args = {}): Promise<void> {
     ],
   };
   const name = clientCommand(command);
-  const result = await cancellable(titles.get(`agda-lsp.${name}`) ?? name, (token) => c.sendRequest<{ edited?: boolean } | null>("workspace/executeCommand", request, token));
-  if (result === undefined) view?.refreshSoon();
+  const result = await cancellable(titles.get(`agda-lsp.${name}`) ?? name, (token) => c.sendRequest<{ edited?: boolean } | null>("workspace/executeCommand", request, token), () => view?.dismissError());
+  if (result === undefined) {
+    view?.dismissError();
+    view?.refreshSoon();
+  }
   if (edit) void moveToNewHole(editor, edit, result?.edited === true);
 }
 
@@ -695,6 +698,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   context.subscriptions.push(
     vscode.window.onDidChangeTextEditorSelection((e) => {
       if (e.textEditor === vscode.window.activeTextEditor) view?.refreshSoon();
+    }),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.contentChanges.length && isAgda(e.document)) view?.edited(e.document.uri);
     }),
     vscode.window.onDidChangeActiveColorTheme(() => {
       styles = undefined;

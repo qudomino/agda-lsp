@@ -21,6 +21,8 @@ export interface Goals {
   diagnostics?: { severity: string; message: string; range: Range | null }[];
 }
 
+export type Display = { kind: "Failure" | "Loaded" } | { kind: "Responses"; version: number; edited: boolean };
+
 export type Printing = Record<string, boolean>;
 
 export const printingOptions = [
@@ -180,8 +182,18 @@ export class GoalView implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ kind: "checked", uri: vscode.Uri.parse(uri).toString() });
   }
 
-  showDisplay(uri: string, display: unknown): void {
-    void this.view?.webview.postMessage({ kind: "display", uri, display });
+  showDisplay(uri: string, display: Display): void {
+    const version = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri)?.version;
+    const outdated = display.kind === "Responses" && !display.edited && version !== undefined && version > display.version;
+    void this.view?.webview.postMessage({ kind: "display", uri, display, outdated });
+  }
+
+  edited(uri: vscode.Uri): void {
+    void this.view?.webview.postMessage({ kind: "edited", uri: uri.toString() });
+  }
+
+  dismissError(): void {
+    void this.view?.webview.postMessage({ kind: "dismissError" });
   }
 
   async refresh(): Promise<void> {

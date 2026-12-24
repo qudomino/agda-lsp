@@ -101,8 +101,16 @@ function Mode({ of }: { of: { rewrite?: string; computeMode?: string } }) {
   ) : null;
 }
 
+function Outdated() {
+  return (
+    <span class="tag outdated" title="The document has changed since this command ran">
+      earlier text
+    </span>
+  );
+}
+
 type Display =
-  | { kind: "Failure"; message: string }
+  | { kind: "Failure"; message: string; goal?: number | null }
   | { kind: "Loaded"; loaded: boolean }
   | { kind: "Responses"; command: string; goal?: number | null; responses: AgdaResponse[]; edited: boolean; rewrite?: string; computeMode?: string };
 
@@ -112,6 +120,11 @@ const isGoalDisplay = (r: AgdaResponse) =>
 function goalDisplay(display: Display | undefined): (Display & { kind: "Responses" }) | undefined {
   if (display?.kind !== "Responses" || display.goal === undefined || display.goal === null) return undefined;
   return display.responses.some(isGoalDisplay) ? display : undefined;
+}
+
+function errorOf(display: Display | undefined): { goal: number | null } | undefined {
+  if (display?.kind !== "Failure" && !(display?.kind === "Responses" && display.responses.some((r) => r.kind === "DisplayInfo" && r.info?.kind === "Error"))) return undefined;
+  return { goal: display.goal ?? null };
 }
 
 interface Style {
@@ -143,7 +156,9 @@ type Incoming =
   | { kind: "styles"; styles: Record<string, Style> }
   | { kind: "settings"; settings: Settings }
   | { kind: "goals"; goals: Goals; goal: GoalDetails | null; uri: string; file: string }
-  | { kind: "display"; uri: string; display: Display }
+  | { kind: "display"; uri: string; display: Display; outdated: boolean }
+  | { kind: "edited"; uri: string }
+  | { kind: "dismissError" }
   | { kind: "description"; id: number; info: NameInfo | null }
   | { kind: "progress"; uri: string; lines: string[] }
   | { kind: "checked"; uri: string };
@@ -175,7 +190,7 @@ interface State {
   settings?: Settings;
   settingsOpen?: boolean;
   view?: { goals: Goals; goal: GoalDetails | null; uri: string; file: string };
-  display?: { uri: string; display: Display };
+  display?: { uri: string; display: Display; outdated: boolean };
   tooltip?: Tooltip;
   progress?: { uri: string; lines: string[] };
 }
@@ -203,13 +218,21 @@ function reduce(state: State, action: Action): State {
     case "goals": {
       const shown = goalDisplay(state.display?.display);
       const stale = shown && (state.display?.uri !== action.uri || action.goal?.goal !== shown.goal);
-      return { ...state, view: action, display: stale ? undefined : state.display, tooltip: undefined };
+      const error = state.display?.uri === action.uri && !action.goals.pending ? errorOf(state.display.display) : undefined;
+      const elsewhere = error && error.goal !== action.goals.current;
+      return { ...state, view: action, display: stale || elsewhere ? undefined : state.display, tooltip: undefined };
     }
+    case "edited":
+      if (state.display?.uri !== action.uri) return state;
+      if (errorOf(state.display.display)) return { ...state, display: undefined };
+      return state.display.outdated ? state : { ...state, display: { ...state.display, outdated: true } };
+    case "dismissError":
+      return errorOf(state.display?.display) ? { ...state, display: undefined } : state;
     case "dismiss":
       return { ...state, display: undefined };
     case "display": {
       const display = action.display.kind === "Loaded" ? undefined : withoutGoalLists(action.display);
-      return { ...state, display: display && { uri: action.uri, display }, tooltip: undefined };
+      return { ...state, display: display && { uri: action.uri, display, outdated: action.outdated }, tooltip: undefined };
     }
     case "checked": {
       const shown = state.display;
@@ -374,7 +397,7 @@ function withoutGoalLabel(response: AgdaResponse): AgdaResponse {
   return { ...response, rendered: { ...response.rendered!, segments: [...trimmed, ...rest] } };
 }
 
-function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<State["view"]>; display?: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
+function GoalSection({ view, display, outdated, styles, dispatch }: { view: NonNullable<State["view"]>; display?: Display; outdated: boolean; styles: Record<string, Style>; dispatch: Dispatch }) {
   const { goals, goal } = view;
   if (goal?.error) return <pre class="error">{goal.error}</pre>;
   if (goals.pending || goal?.pending) return <p class="empty">Waiting for Agda…</p>;
@@ -386,7 +409,7 @@ function GoalSection({ view, display, styles, dispatch }: { view: NonNullable<St
   return (
     <>
       <h3>
-        Goal <span class="hole">?{goal.goal}</span> <Mode of={shown} />
+        Goal <span class="hole">?{goal.goal}</span> <Mode of={shown} /> {shown === asked && outdated ? <Outdated /> : null}
       </h3>
       {responses.length ? (
         responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
@@ -465,7 +488,7 @@ function Problems({ goals }: { goals: Goals }) {
   );
 }
 
-function Output({ display, styles, dispatch }: { display: Display; styles: Record<string, Style>; dispatch: Dispatch }) {
+function Output({ display, outdated, styles, dispatch }: { display: Display; outdated: boolean; styles: Record<string, Style>; dispatch: Dispatch }) {
   if (goalDisplay(display)) return null;
   const close = (
     <button class="close" title="Close" onClick={() => dispatch({ kind: "dismiss" })}>
@@ -492,7 +515,7 @@ function Output({ display, styles, dispatch }: { display: Display; styles: Recor
       return (
         <>
           <h3>
-            {title} <Mode of={display} /> {close}
+            {title} <Mode of={display} /> {outdated ? <Outdated /> : null} {close}
           </h3>
           {display.responses.length ? (
             display.responses.map((r, i) => <Response key={i} response={r} styles={styles} dispatch={dispatch} />)
@@ -594,14 +617,14 @@ function Panel() {
         </>
       ) : null}
       {view ? (
-        <GoalSection view={view} display={state.display?.uri === view.uri ? state.display.display : undefined} styles={state.styles} dispatch={dispatch} />
+        <GoalSection view={view} display={state.display?.uri === view.uri ? state.display.display : undefined} outdated={state.display?.outdated ?? false} styles={state.styles} dispatch={dispatch} />
       ) : (
         <p class="empty">No Agda file.</p>
       )}
       {view ? <GoalList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
       {view ? <MetaList goals={view.goals} styles={state.styles} dispatch={dispatch} /> : null}
       {view ? <Problems goals={view.goals} /> : null}
-      {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} styles={state.styles} dispatch={dispatch} /> : null}
+      {state.display && state.display.uri === view?.uri ? <Output display={state.display.display} outdated={state.display.outdated} styles={state.styles} dispatch={dispatch} /> : null}
       {state.tooltip ? (
         <div class="tooltip" style={{ left: `${state.tooltip.left}px`, top: `${state.tooltip.top}px` }}>
           {state.tooltip.info === undefined ? "…" : state.tooltip.info ? `${state.tooltip.info.name} : ${state.tooltip.info.type}\n${state.tooltip.info.kind}` : "No information."}

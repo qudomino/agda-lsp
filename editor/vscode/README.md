@@ -23,6 +23,9 @@ goal under the cursor with its context, then the other goals, the errors, and
 the output of the last command. Click a name to go to its definition, or point
 at it to see its type.
 
+An error of a command disappears when you edit the file or move to another goal.
+Other output stays, marked *earlier text* once the file has changed.
+
 The button at the top right chooses how types are printed: their normalisation,
 and whether to show implicit arguments. These choices are kept for the
 workspace.

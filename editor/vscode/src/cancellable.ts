@@ -3,11 +3,12 @@ import { LSPErrorCodes, ResponseError } from "vscode-languageclient/node";
 
 const offeredAfterMs = 1000;
 
-/** Waits for a command's answer; once it has run for a second, a notification with a button to cancel it names it. Gives `undefined` for a cancelled command. */
-export async function cancellable<T>(title: string, send: (token: vscode.CancellationToken) => Promise<T>): Promise<T | undefined> {
+/** Waits for a command's answer. Once it has run for a second, calls `onOffer` and names it in a notification with a button to cancel it. Gives `undefined` for a cancelled command. */
+export async function cancellable<T>(title: string, send: (token: vscode.CancellationToken) => Promise<T>, onOffer: () => void): Promise<T | undefined> {
   const cancellation = new vscode.CancellationTokenSource();
   const answer = send(cancellation.token);
   const offer = setTimeout(() => {
+    onOffer();
     void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Agda: running ${title}…`, cancellable: true }, (_progress, token) => {
       token.onCancellationRequested(() => cancellation.cancel());
       return answer.then(

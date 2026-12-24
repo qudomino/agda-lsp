@@ -154,6 +154,32 @@ other.request.reject(new ResponseError(-32800, "the command was aborted"));
 await other.finished;
 assert.equal(statusMessages.at(-1), "Agda: Compute normal form cancelled", "so does a command that the server aborted");
 
+const kinds = (from) => posted.slice(from).map((m) => m.kind).filter((kind) => ["dismissError", "edited", "display"].includes(kind));
+let from = posted.length;
+const brief = await start("auto");
+brief.request.resolve(null);
+await brief.finished;
+assert.deepEqual(kinds(from), [], "a quick command leaves the error of the one before it until its own answer replaces it");
+from = posted.length;
+const long = await start("auto");
+await sleep(1100);
+assert.deepEqual(kinds(from), ["dismissError"], "a command that runs long removes it");
+long.request.reject(new ResponseError(-32800, "the command was aborted"));
+await long.finished;
+from = posted.length;
+edited.fire({ document, contentChanges: [] });
+edited.fire({ document, contentChanges: [{}] });
+assert.deepEqual(posted.slice(from), [{ kind: "edited", uri: "file:///x/Demo.agda" }], "the panel learns of an edit");
+
+document.version = 4;
+const display = (fields) => {
+  handlers.get("agda/display")({ uri: "file:///x/Demo.agda", display: { kind: "Responses", edited: false, responses: [], ...fields } });
+  return posted.at(-1).outdated;
+};
+assert.equal(display({ version: 4 }), false);
+assert.equal(display({ version: 3 }), true, "a result for a text that changed while the command ran is out of date");
+assert.equal(display({ version: 3, edited: true }), false, "but not if the command itself changed it");
+
 const failing = await start("auto");
 failing.request.reject(new Error("a fault"));
 await assert.rejects(failing.finished, /a fault/, "another error is passed on");

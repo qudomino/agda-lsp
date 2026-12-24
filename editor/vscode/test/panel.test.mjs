@@ -90,6 +90,33 @@ assert.ok([...body.querySelectorAll("h3")].some((h) => h.textContent.includes("N
 body.querySelector("h3 .close").dispatchEvent(new window.MouseEvent("click"));
 await new Promise((r) => setTimeout(r, 200));
 assert.ok(!body.textContent.includes("Normal form"), "and can be closed");
+const two = "file:///x/Two.agda";
+const after = async (...messages) => {
+  for (const message of messages) post(message);
+  await new Promise((r) => setTimeout(r, 200));
+  return body.textContent;
+};
+const failure = { kind: "display", uri: two, outdated: false, display: { kind: "Failure", message: "a failure", goal: 1 } };
+const agdaError = { kind: "display", uri: two, outdated: false, display: { kind: "Responses", command: "Give", goal: 1, version: 3, edited: false, responses: [{ kind: "DisplayInfo", info: { kind: "Error" }, rendered: { title: "Error", segments: [seg("Not in scope")] } }] } };
+const normalForm = { kind: "display", uri: two, outdated: false, display: { kind: "Responses", command: "Compute normal form", goal: 1, version: 3, edited: false, responses: [{ kind: "DisplayInfo", info: { kind: "NormalForm" }, rendered: { title: "Normal form", segments: [seg("suc zero")] } }] } };
+const pending = { ...twoGoals(null), goals: { goals: [], current: null, loaded: false, checking: true, pending: true } };
+for (const [error, text] of [[failure, "a failure"], [agdaError, "Not in scope"]]) {
+  assert.ok((await after(error, twoGoals(1), pending, { kind: "checked", uri: two }, { kind: "edited", uri: "file:///x/Other.agda" })).includes(text), "an error stays while the cursor is in its goal and its document is unchanged");
+  assert.ok(!(await after(error, { kind: "edited", uri: two })).includes(text), "an edit of its document removes it");
+  assert.ok(!(await after(error, twoGoals(0))).includes(text), "so does a move to another goal");
+  assert.ok(!(await after(error, twoGoals(null))).includes(text), "or out of the goals");
+  assert.ok(!(await after(twoGoals(1), error, { kind: "dismissError" })).includes(text), "and a command that runs long or was cancelled");
+}
+const outdated = () => body.querySelector("h3 .outdated")?.textContent;
+assert.ok((await after(normalForm, { kind: "dismissError" }, twoGoals(0), twoGoals(1))).includes("suc zero"), "a result stays through all of these");
+assert.equal(outdated(), undefined);
+assert.ok((await after({ kind: "edited", uri: two }, { kind: "checked", uri: two })).includes("suc zero"), "and through an edit and the check of it");
+assert.equal(outdated(), "earlier text", "but is then marked as that of an earlier text");
+await after(normalForm);
+assert.equal(outdated(), undefined, "the next result is not");
+await after({ ...normalForm, outdated: true });
+assert.equal(outdated(), "earlier text", "unless the text changed while the command ran");
+post({ kind: "display", uri: two, outdated: false, display: { kind: "Loaded", loaded: true } });
 const withMetas = twoGoals(null);
 const metaRange = { start: { line: 16, character: 20 }, end: { line: 16, character: 21 } };
 withMetas.goals.metas = [{ name: "_A_10", typed: true, range: metaRange, type: "Set", segments: [seg("Set", { type: "type" })] }, { name: "_12", typed: false, range: null, type: "Sort _12" }];

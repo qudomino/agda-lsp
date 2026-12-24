@@ -1,7 +1,7 @@
 # Development
 
 This page says how to build and test agda-lsp, and which files a typical change
-touches. [DESIGN.md](DESIGN.md) explains how the parts work.
+touches. [design.md](design.md) explains how the parts work.
 
 ## Building
 

@@ -9,7 +9,7 @@ their keys are those of Agda's Emacs mode.
 
 The server contains Agda as a library and does not run the `agda` program. Each
 server is therefore tied to one version of Agda, which is 2.9.0 unless you
-[build it for another](docs/AGDA-VERSIONS.md).
+[build it for another](docs/agda-versions.md).
 
 ## Features
 
@@ -88,12 +88,12 @@ shows these steps in Neovim.
 
 The guides for [VS Code](editor/vscode/README.md) and
 [Neovim](editor/nvim/README.md) have the rest of the keys and the settings. If
-you want to change the code, start with [Development](docs/DEVELOPMENT.md) and
-[Design](docs/DESIGN.md).
+you want to change the code, start with [Development](docs/development.md) and
+[Design](docs/design.md).
 
 In another editor, any LSP client can start `agda-lsp` and use the standard
 features. The panel and most of the commands need a client written for them,
-with the [requests listed in the design](docs/DESIGN.md#the-protocol).
+with the [requests listed in the design](docs/design.md#the-protocol).
 
 ## Limitations
 

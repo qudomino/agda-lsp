@@ -126,7 +126,7 @@ To colour postulates and primitives in your own way, use the modifiers
 If a project needs another version of Agda, or you also run `agda` on the
 command line, click the version in the status bar. It lists the servers that you
 have installed, and can match one to your `agda` program. The page on [Agda
-versions](https://github.com/qudomino/agda-lsp/blob/main/docs/AGDA-VERSIONS.md)
+versions](https://github.com/qudomino/agda-lsp/blob/main/docs/agda-versions.md)
 explains why this matters and how to build the servers.
 
 ## Limitations

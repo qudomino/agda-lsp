@@ -113,7 +113,7 @@ end
 ```
 
 You can also choose the version with `:Agda chooseAgda`, or with a file in the
-project. The page on [Agda versions](../../docs/AGDA-VERSIONS.md) explains how.
+project. The page on [Agda versions](../../docs/agda-versions.md) explains how.
 For a status line, `require("agda-lsp").status()` returns the version in use.
 
 The highlight groups for the marks and the panel are in

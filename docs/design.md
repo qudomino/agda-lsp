@@ -1,7 +1,7 @@
 # Design
 
 This document explains how agda-lsp works, for a programmer who is about to
-change it. [DEVELOPMENT.md](DEVELOPMENT.md) says how to build and test it, and
+change it. [development.md](development.md) says how to build and test it, and
 which files a typical change touches.
 
 ## Overview

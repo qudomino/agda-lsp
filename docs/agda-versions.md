@@ -21,7 +21,7 @@ extension is the same for every version, so you do not need to install it again.
 
 The supported releases are 2.9.0 and 2.8.0. You can give the script any commit,
 but it has been adapted only to `bb9e13d` and `a0fa0bc`, and the build may fail
-for others. [Development](DEVELOPMENT.md#supporting-another-version-of-agda)
+for others. [Development](development.md#supporting-another-version-of-agda)
 explains how to add a version.
 
 These builds take up space in `~/.cache/agda-lsp` and in directories such as

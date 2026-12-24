@@ -35,11 +35,11 @@ import AgdaLsp.SiteIndex (SiteIndex, newSiteIndex)
 import AgdaLsp.Snapshot
 import AgdaLsp.Text
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, waitCatch, withAsync)
+import Control.Concurrent.Async (Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, waitCatch, withAsync)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (IOException, SomeException, displayException, evaluate, finally, fromException, throwIO, try)
+import Control.Exception (IOException, SomeException, displayException, evaluate, finally, fromException, mask, onException, throwIO, try)
 import Data.Bifunctor (bimap)
 import Data.Either (lefts)
 import Data.Functor ((<&>))
@@ -94,7 +94,7 @@ data Server = Server
   , srvSnapshots :: TVar (M.Map NormalizedUri Snapshot)
   , srvGoalInfo :: TVar (M.Map NormalizedUri J.Value)
   , srvChecks :: TVar (M.Map NormalizedUri (Async ()))
-  , srvCommands :: TVar (S.Set (Async ()))
+  , srvCommands :: TVar (M.Map (Int32 |? T.Text) (Async ()))
   , srvJobs :: TVar (M.Map T.Text (Async ()))
   , srvPartial :: TVar (M.Map NormalizedUri (TextIndex, IM.IntMap Token))
   , srvProbes :: TVar (M.Map (NormalizedUri, Int32, Int) (Maybe Printed))
@@ -123,7 +123,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 [] M.empty False
@@ -161,7 +161,7 @@ handlers srv =
             nuri = toNormalizedUri (item ^. L.uri)
         liftIO (atomically (modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))))
         onLoad <- cfgOnLoad <$> getConfig
-        if isJust (libraryFile nuri) then checkLibrary srv True nuri else unless onLoad (schedule srv True nuri)
+        if isJust (libraryFile nuri) then checkLibrary srv True nuri else unless onLoad (void (schedule srv True nuri))
     , notificationHandler SMethod_TextDocumentDidChange \msg -> do
         let p = msg ^. L.params
             nuri = toNormalizedUri (p ^. L.textDocument . L.uri)
@@ -289,7 +289,11 @@ handlers srv =
         case (p ^. L.command, p ^. L.arguments) of
           ("agda.run", Just [arg]) -> case J.parseEither runParams arg of
             Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
-            Right (uri, pos, r) -> inBackground (runCommand srv uri pos r >>= respond . Right . InL)
+            Right (uri, pos, r) -> cancellable srv (req ^. L.id) (runCommand srv uri pos r) \case
+              Right finish -> finish >>= respond . Right . InL
+              Left e
+                | Just AsyncCancelled <- fromException e -> respond (Left (TResponseError (InL LSPErrorCodes_RequestCancelled) "the command was aborted" Nothing))
+                | otherwise -> respond (Left (TResponseError (InR ErrorCodes_InternalError) (T.pack (displayException e)) Nothing))
           ("agda.checkProject", Just [arg]) -> case J.parseEither (J.withObject "agda.checkProject" (J..: "uri")) arg of
             Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
             Right uri -> inBackground (checkProject srv uri >>= respond . bimap (\msg -> TResponseError (InL LSPErrorCodes_RequestFailed) msg Nothing) InL)
@@ -427,6 +431,9 @@ handlers srv =
               Just s -> definitionLocation srv s (fromMaybe site known)
               Nothing -> siteLocation srv Nothing False site
             respond (Right (maybe J.Null J.toJSON location))
+    , notificationHandler SMethod_CancelRequest \msg -> liftIO do
+        command <- M.lookup (msg ^. L.params . L.id) <$> readTVarIO (srvCommands srv)
+        mapM_ (forkIO . cancel) command
     , requestHandler SMethod_Shutdown \_ respond -> do
         abort srv
         respond (Right Null)
@@ -596,7 +603,7 @@ codeAction uri pos c =
     (Just (Command (csTitle c) "agda.run" (Just [J.object ["uri" .= uri, "position" .= pos, "command" .= csName c]])))
     Nothing
 
-schedule :: Server -> Bool -> NormalizedUri -> Lsp ()
+schedule :: Server -> Bool -> NormalizedUri -> Lsp (Async ())
 schedule srv now nuri = do
   env <- getLspEnv
   delay <- if now then pure 0 else cfgDebounce <$> getConfig
@@ -604,7 +611,7 @@ schedule srv now nuri = do
     deadline <- addUTCTime (fromIntegral delay / 1000 + 1) <$> getCurrentTime
     atomically (modifyTVar' (srvDeadlines srv) (M.insert nuri deadline))
     start <- newEmptyMVar
-    a <- async do
+    a <- asyncWithUnmask \unmask -> unmask do
       takeMVar start
       threadDelay (delay * 1000)
       runLspT env (check srv nuri)
@@ -615,7 +622,11 @@ schedule srv now nuri = do
     putMVar start ()
     void . forkIO $ do
       _ <- waitCatch a
-      atomically (modifyTVar' (srvChecks srv) (M.update (\b -> if a == b then Nothing else Just b) nuri))
+      dropCheck srv nuri a
+    pure a
+
+dropCheck :: Server -> NormalizedUri -> Async () -> IO ()
+dropCheck srv nuri a = atomically (modifyTVar' (srvChecks srv) (M.update (\b -> if a == b then Nothing else Just b) nuri))
 
 changed :: Server -> NormalizedUri -> Lsp ()
 changed srv nuri = do
@@ -670,7 +681,7 @@ checkChanged srv nuri = do
           liftIO (atomically (modifyTVar' (srvSnapshots srv) (M.insert nuri s')))
           publish (fromNormalizedUri nuri) (Just (snapVersion s')) (map (diagnostic s') (snapDiagnostics s'))
           refreshTokens
-    _ -> schedule srv False nuri
+    _ -> void (schedule srv False nuri)
 
 watchFiles :: Server -> Lsp ()
 watchFiles srv = do
@@ -1395,7 +1406,10 @@ differsFromDisk file text = do
 
 data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int)) (M.Map Int T.Text)
 
-runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp J.Value
+-- | Runs a command and gives what then remains to be done: to make its edits
+--   and to display its result. Only the first part can be cancelled, since
+--   the editor may already have made an edit that it was sent.
+runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp (Lsp J.Value)
 runCommand srv uri pos r = do
   let nuri = toNormalizedUri uri
   case (lookupCommand (reqCommand r), uriToFilePath uri) of
@@ -1409,7 +1423,7 @@ runCommand srv uri pos r = do
           onLoad <- cfgOnLoad <$> getConfig
           failure if onLoad then "the document has not been loaded: load it first" else "the check of this document was aborted; edit it or load it again"
         Just (Just s)
-          | reqCommand r == "load" -> display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s])
+          | reqCommand r == "load" -> pure (display (J.object ["kind" .= ("Loaded" :: T.Text), "loaded" .= snapLoaded s]))
           | not (snapLoaded s || snapLastGood s) -> failure "the document has errors and has not been checked successfully yet"
           | otherwise -> do
               let ti = snapText s
@@ -1432,7 +1446,7 @@ runCommand srv uri pos r = do
                   adjust <- stateMove srv nuri file
                   let currentRange n ip = maybe (ipRange ip) (rangeAt (ipRange ip) (indexedText ti) . (\g -> (goalFrom g, goalTo g))) (lookupGoal s n)
                   config <- getConfig
-                  outcome <- liftIO . runInBackground srv . inState (srvSession srv) file $ do
+                  outcome <- liftIO . try . inState (srvSession srv) file $ do
                     shownArguments config file
                     _ <- takeResponses (srvSession srv)
                     (range, clause) <- case goal of
@@ -1459,9 +1473,11 @@ runCommand srv uri pos r = do
                           takeResponses (srvSession srv)
                         pure (Ran (if ran then Right () else Left "the document is not loaded") (rs <> concat given) encoded clause (M.fromList (solutions rs)))
                   case outcome of
-                    Left e -> failure ("the command was aborted or failed: " <> T.pack (displayException e))
+                    Left e
+                      | Just AsyncCancelled <- fromException e -> liftIO (throwIO e)
+                      | otherwise -> failure ("the command failed: " <> T.pack (displayException (e :: SomeException)))
                     Right (Ran (Left msg) _ _ _ _) -> failure msg
-                    Right (Ran (Right ()) responses encoded clause solved) -> do
+                    Right (Ran (Right ()) responses encoded clause solved) -> pure do
                       let goalOffsets n = (\g -> (goalFrom g, goalTo g)) <$> lookupGoal s n
                           sent n = M.lookup n solved <|> if Just n == (goalId <$> goal) then Just input else Nothing
                           clauseOf n = if Just n == (goalId <$> goal) then clause else Nothing
@@ -1475,7 +1491,7 @@ runCommand srv uri pos r = do
                         liftIO . atomically $ do
                           e <- M.lookup nuri <$> readTVar (srvEdits srv)
                           unless (maybe True ((> snapVersion s) . edVersion) e) retry
-                        schedule srv False nuri
+                        void (schedule srv False nuri)
                       display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "name" .= reqCommand r, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
@@ -1485,8 +1501,8 @@ runCommand srv uri pos r = do
     display v = do
       sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/display")) (J.object ["uri" .= uri, "display" .= v])
       pure v
-    failure :: T.Text -> Lsp J.Value
-    failure msg = display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg])
+    failure :: T.Text -> Lsp (Lsp J.Value)
+    failure msg = pure (display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg]))
 
 applyEdits :: Uri -> Int32 -> TextIndex -> T.Text -> [Edit] -> (Bool -> Lsp ()) -> Lsp ()
 applyEdits uri version ti label edits done =
@@ -1501,13 +1517,22 @@ applyEdits uri version ti label edits done =
         (OptionalVersionedTextDocumentIdentifier uri (InL version))
         [InL (TextEdit (rangeOfOffsets ti (editFrom e) (editTo e)) (editText e)) | e <- sortOn (negate . editFrom) edits]
 
-runInBackground :: Server -> IO a -> IO (Either SomeException a)
-runInBackground srv act = do
-  start <- newEmptyMVar
-  a <- async (takeMVar start >> act)
-  atomically (modifyTVar' (srvCommands srv) (S.insert (void a)))
-  putMVar start ()
-  waitCatch a <* atomically (modifyTVar' (srvCommands srv) (S.delete (void a)))
+-- | Runs a command on a thread of its own, which cancelling its request or
+--   'abort' cancels; then the result is 'AsyncCancelled'.
+cancellable :: Server -> LspId m -> Lsp a -> (Either SomeException a -> Lsp ()) -> Lsp ()
+cancellable srv rid act k = do
+  env <- getLspEnv
+  liftIO do
+    a <- async (runLspT env act)
+    atomically (modifyTVar' (srvCommands srv) (M.insert key (void a)))
+    void . forkIO $ do
+      outcome <- waitCatch a
+      atomically (modifyTVar' (srvCommands srv) (M.delete key))
+      runLspT env (k outcome)
+  where
+    key = case rid of
+      IdInt n -> InL n
+      IdString t -> InR t
 
 -- | Runs session work as the latest job of its kind: a newer job of the
 --   same kind, or a check, cancels it, and then the result is 'Nothing'.
@@ -1527,16 +1552,15 @@ latest srv kind act = do
 
 abort :: Server -> Lsp ()
 abort srv = liftIO do
-  commands <- atomically (swapTVar (srvCommands srv) S.empty)
+  mapM_ cancel =<< atomically (swapTVar (srvCommands srv) M.empty)
   checks <- atomically (swapTVar (srvChecks srv) M.empty)
   jobs <- atomically (swapTVar (srvJobs srv) M.empty)
   mapM_ cancel jobs
-  mapM_ cancel commands
   mapM_ cancel checks
 
 -- | The snapshot of the document's current text, checking it first if it is
 --   out of date, or always when asked to; 'Just Nothing' when the check was
---   aborted.
+--   aborted. A check started here is cancelled together with the caller.
 checkedSnapshot :: Server -> NormalizedUri -> Bool -> Lsp (Maybe (Maybe Snapshot))
 checkedSnapshot srv nuri always = do
   vf <- getVirtualFile nuri
@@ -1546,11 +1570,14 @@ checkedSnapshot srv nuri always = do
       (,) <$> (M.lookup nuri <$> readTVar (srvSnapshots srv)) <*> (M.member nuri <$> readTVar (srvChecks srv))
     onLoad <- cfgOnLoad <$> getConfig
     let upToDate = maybe False ((>= version) . snapVersion) stored
-    when (not pending && (always || not (upToDate || onLoad))) (schedule srv True nuri)
-    found <- liftIO $ atomically do
-      checks <- readTVar (srvChecks srv)
-      when (M.member nuri checks) retry
-      M.lookup nuri <$> readTVar (srvSnapshots srv)
+    env <- getLspEnv
+    found <- liftIO $ mask \restore -> do
+      own <- if not pending && (always || not (upToDate || onLoad)) then Just <$> runLspT env (schedule srv True nuri) else pure Nothing
+      let result = atomically do
+            checks <- readTVar (srvChecks srv)
+            when (M.member nuri checks) retry
+            M.lookup nuri <$> readTVar (srvSnapshots srv)
+      restore result `onException` forM_ own \a -> cancel a >> dropCheck srv nuri a
     if onLoad
       then forM found \s -> if snapVersion s < version then liftIO (movedTo srv nuri version (virtualFileText f) s) else pure s
       else pure (mfilter ((>= version) . snapVersion) found)

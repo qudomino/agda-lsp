@@ -20,7 +20,7 @@ import Data.Set qualified as S
 import Agda.Version qualified as Agda
 import Control.Lens ((^.), (^..), (^?))
 import Language.Haskell.TH qualified as TH
-import Control.Applicative.Combinators (manyTill, skipManyTill)
+import Control.Applicative.Combinators (manyTill, manyTill_, skipManyTill)
 import Control.Concurrent (threadDelay)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
@@ -40,6 +40,7 @@ import Data.Text.IO qualified as TIO
 import Data.Text.Encoding qualified as TE
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import GHC.TypeLits (symbolVal)
 import Language.LSP.Protocol.Lens qualified as L
 import Language.LSP.Protocol.Message
 import Language.LSP.Protocol.Types
@@ -131,6 +132,26 @@ run doc pos cmd extra = do
   case r ^. L.result of
     Right (InL v) -> pure v
     other -> fail (show other)
+
+sendCommand :: TextDocumentIdentifier -> T.Text -> [(J.Key, J.Value)] -> Session (LspId 'Method_WorkspaceExecuteCommand)
+sendCommand doc cmd extra =
+  sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object (["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= cmd] <> extra)]))
+
+sendCompute :: TextDocumentIdentifier -> T.Text -> Session (LspId 'Method_WorkspaceExecuteCommand)
+sendCompute doc expr = sendCommand doc "computeToplevel" ["expr" .= expr]
+
+cancelRequest :: LspId m -> Session ()
+cancelRequest rid = sendNotification SMethod_CancelRequest . CancelParams $ case rid of
+  IdInt n -> InL n
+  IdString t -> InR t
+
+isDisplay :: FromServerMessage -> Bool
+isDisplay = \case
+  FromServerMess (SMethod_CustomMethod p) _ -> symbolVal p == "agda/display"
+  _ -> False
+
+errorCode :: TResponseMessage m -> Maybe (LSPErrorCodes |? ErrorCodes)
+errorCode out = either (Just . (^. L.code)) (const Nothing) (out ^. L.result)
 
 publishedUri :: FromServerMessage -> [T.Text]
 publishedUri = \case
@@ -770,7 +791,7 @@ tests root =
               other -> assertFailure (show other)
     , testCase "requests are answered while a command runs, and abort stops it" $ session root do
         (doc, _) <- openChecked "Slow.agda"
-        rid <- sendRequest SMethod_WorkspaceExecuteCommand (ExecuteCommandParams Nothing "agda.run" (Just [J.object ["uri" .= (doc ^. L.uri), "position" .= Position 0 0, "command" .= ("computeToplevel" :: T.Text), "expr" .= ("fib 40" :: T.Text)]]))
+        rid <- sendCompute doc "fib 40"
         liftIO (threadDelay 300000)
         t0 <- liftIO getCurrentTime
         _ <- getHover doc (Position 4 1)
@@ -782,6 +803,48 @@ tests root =
           assertBool ("hover took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 1)
           assertBool ("abort took " <> show (diffUTCTime t2 t1)) (diffUTCTime t2 t1 < 2)
           assertBool (show (out ^. L.result)) ("aborted" `isInfixOf` show (out ^. L.result))
+          assertEqual "the answer to an aborted command" (Just (InL LSPErrorCodes_RequestCancelled)) (errorCode out)
+    , testCase "cancelling a command stops it alone, and the next one runs in the state from before it" $ session root do
+        (doc, _) <- openChecked "Slow.agda"
+        slow <- sendCompute doc "fib 40"
+        next <- sendCompute doc "here"
+        liftIO (threadDelay 300000)
+        t0 <- liftIO getCurrentTime
+        cancelRequest slow
+        (before, cancelled) <- manyTill_ anyMessage (responseForId SMethod_WorkspaceExecuteCommand slow)
+        t1 <- liftIO getCurrentTime
+        out <- skipManyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand next)
+        liftIO do
+          assertBool ("cancelling took " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 2)
+          assertEqual "the answer" (Just (InL LSPErrorCodes_RequestCancelled)) (errorCode cancelled)
+          assertEqual "displays of the cancelled command" 0 (length (filter isDisplay before))
+          assertBool (show (out ^. L.result)) ("NormalForm" `isInfixOf` show (out ^. L.result))
+    , testCase "cancelling a command that waits for a check leaves the check running" $ session root do
+        let text = "module Waiting where\n\nopen import Agda.Builtin.Nat\nopen import Agda.Builtin.Equality\n\nfib : Nat → Nat\nfib zero = zero\nfib (suc zero) = suc zero\nfib (suc (suc n)) = fib n + fib (suc n)\n"
+        liftIO (TIO.writeFile (root </> "Waiting.agda") text)
+        (doc, _) <- openChecked "Waiting.agda"
+        changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument (text <> "\nslow : fib 40 ≡ 102334155\nslow = refl\n")))]
+        waiting <- sendCompute doc "fib 5"
+        liftIO (threadDelay 500000)
+        cancelRequest waiting
+        out <- skipManyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand waiting)
+        g <- goals doc (Position 0 0)
+        _ <- sendRequest (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        liftIO do
+          assertEqual "the answer" (Just (InL LSPErrorCodes_RequestCancelled)) (errorCode out)
+          assertEqual "checking" (Just True) (g ^? key "checking" . _Bool)
+    , testCase "cancelling a load stops the check that it started" $ session root do
+        doc <- openSlowCheck
+        liftIO (threadDelay 500000)
+        _ <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        loading <- sendCommand doc "load" []
+        liftIO (threadDelay 500000)
+        cancelRequest loading
+        out <- skipManyTill anyMessage (responseForId SMethod_WorkspaceExecuteCommand loading)
+        g <- goals doc (Position 0 0)
+        liftIO do
+          assertEqual "the answer" (Just (InL LSPErrorCodes_RequestCancelled)) (errorCode out)
+          assertEqual "checking" (Just False) (g ^? key "checking" . _Bool)
     , testCase "aborting a check answers the requests waiting for it at once" $ session root do
         doc <- openSlowCheck
         liftIO (threadDelay 1000000)

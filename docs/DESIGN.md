@@ -54,13 +54,16 @@ they must return quickly. Anything that uses Agda or waits for a check runs on a
 thread of its own. There are three kinds of cancellable work:
 
 - *Checks*, at most one for each document. A new edit cancels the running one.
-- *Commands*, which only `agda/abort` cancels.
+- *Commands*. `$/cancelRequest` for its request cancels one command, with the
+  check that it started, if any. Once a command has sent its edits to the editor,
+  it can no longer be cancelled.
 - *Jobs*, such as printing the goal for the panel. A newer job of the same kind
   cancels the older one, and so does any new check, so that no job waits behind
   a long check.
 
-The server cancels work by throwing an asynchronous exception into its thread,
-and then restores the state from before the work.
+`agda/abort` cancels all of them. The server cancels work by throwing an
+asynchronous exception into its thread, and then restores the state from before
+the work.
 
 ## A check, from edit to diagnostics
 
@@ -195,7 +198,8 @@ Commands are sent with `workspace/executeCommand`:
 | `agda.checkProject` | `uri` |
 
 The names for `command` are in `Commands.hs`, and `flag` stands for the prefix
-`C-u` before give and refine. The server also sends three notifications:
+`C-u` before give and refine. A cancelled command is answered with the error
+`RequestCancelled`. The server also sends three notifications:
 
 | Notification | Contents |
 |---|---|

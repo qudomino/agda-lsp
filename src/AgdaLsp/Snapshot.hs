@@ -38,6 +38,7 @@ module AgdaLsp.Snapshot
 import AgdaLsp.Agda.Compat (AbstractModule (..), AbstractName (..), callOf, mdOnlyAgdaBlocks, moduleToSource, parseModule, refreshInverseScope, warningNameString)
 import Agda.Syntax.Parser (runPMIO)
 import Agda.Utils.Lens ((^.))
+import Agda.Utils.RangeMap (fromNonOverlappingNonEmptyAscendingList)
 import Agda.Interaction.Base (CommandState (..))
 import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.Highlighting.Range qualified as HR
@@ -73,8 +74,8 @@ import Agda.Syntax.Concrete.Name qualified as CN
 import Agda.Syntax.Translation.InternalToAbstract (NamedClause (..))
 import Agda.Utils.Null (empty)
 import Data.List (nub, (!?))
-import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource)
-import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
+import Agda.Interaction.Highlighting.Generate (generateTokenInfoFromSource, warningHighlighting)
+import Agda.Interaction.Highlighting.Precise (HighlightingInfo, convert)
 import Agda.Utils.FileName (absolute)
 import Agda.Interaction.Options (CommandLineOptions (..))
 import Agda.Utils.RangeMap (toList)
@@ -349,10 +350,12 @@ takeSnapshot index file version text result printed metas = do
   ips <- gets theInteractionPoints
   lift do
     modules <- moduleFiles
+    warnings <- filter (shownIn file) . Set.toList <$> getAllWarnings AllWarnings
+    loadedFromInterface <- null . toList <$> useTC stSyntaxInfo
     let iface = crInterface result
         ti = indexText text
         inside = iInsideScope iface
-        tokens = highlighting modules (iHighlighting iface)
+        tokens = highlighting modules ((if loadedFromInterface then id else markedBy warnings) (iHighlighting iface))
         wanted = Set.fromList [d | t <- IM.elems tokens, Just d <- [tokDef t]]
     checked <- getSignature
     let signature = if HMap.null (checked ^. sigDefinitions) then iSignature iface else checked
@@ -375,8 +378,7 @@ takeSnapshot index file version text result printed metas = do
         (from, to) <- offsetsIn file (ipRange ip)
         let n = interactionId ii
         Just (Goal n from to (M.findWithDefault (Printed "" []) n printed) [(x, ty) | (x, ty, _) <- ctx] [(site, ty) | (_, ty, Just site) <- ctx])
-    warnings <- getAllWarnings AllWarnings
-    diags <- mapM (warningDiag file ti) (filter (shownIn file) (Set.toList warnings))
+    diags <- mapM (warningDiag file ti) warnings
     imports <- transitiveImports modules (map fst (iImportedModules iface))
     includeDirs <- includeDirectories
     pure
@@ -586,14 +588,14 @@ failedSnapshot file version text err shown previous = do
   modules <- moduleFiles
   fp <- liftIO (absolute file)
   lexical <- generateTokenInfoFromSource (P.mkRangeFile fp Nothing) (T.unpack (agdaText text)) `catchError` \_ -> pure mempty
-  let tokens = highlighting modules (shown <> lexical)
   let unprintable = "Agda reported an error that could not be printed"
   msg <- (T.pack . render <$> prettyError err) `catchError` \_ -> pure unprintable
   body <- case err of
     TypeError _ atError cl -> (T.pack . render <$> withTCState (const atError) (vcat [prettyTCM cl, prettyTCM (callOf (clEnv cl))])) `catchError` \_ -> pure unprintable
     _ -> pure msg
-  warnings <- getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty
-  diags <- mapM (warningDiag file (indexText text)) (filter (shownIn file) (Set.toList warnings))
+  warnings <- filter (shownIn file) . Set.toList <$> (getAllWarningsOfTCErr err `catchError` \_ -> pure Set.empty)
+  diags <- mapM (warningDiag file (indexText text)) warnings
+  let tokens = highlighting modules (markedBy warnings (shown <> lexical))
   loaded <- case err of
     TypeError _ atError _ ->
       localTCState (putTC atError >> moduleFiles >>= \mods -> transitiveImports mods (Set.toList (atError ^. stImportedModules)))
@@ -778,6 +780,15 @@ located file r sev code body =
 --   and the 'PrettyTCM' instance of 'TCErr').
 afterHeader :: T.Text -> T.Text
 afterHeader = T.strip . T.drop 1 . snd . T.breakOn "\n"
+
+-- | Highlighting with the marks of the given warnings only. For a declaration
+--   that has not changed, Agda restores the highlighting of an earlier check,
+--   with marks for problems that may be gone. The warnings of an interface
+--   lack the positions that some marks need.
+markedBy :: [TCWarning] -> HighlightingInfo -> HighlightingInfo
+markedBy warnings info = unmarked <> convert (foldMap warningHighlighting warnings)
+  where
+    unmarked = fromNonOverlappingNonEmptyAscendingList [(r, a {Asp.otherAspects = Set.empty}) | (r, a) <- toList info]
 
 highlighting :: M.Map T.Text FilePath -> HighlightingInfo -> IM.IntMap Token
 highlighting modules info =

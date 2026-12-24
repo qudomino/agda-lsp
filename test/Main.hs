@@ -582,6 +582,31 @@ tests root =
         r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) (J.object ["textDocument" .= doc])
         kinds <- either (fail . show) (pure . (^.. values . key "kind" . _String)) (r ^. L.result)
         liftIO $ forM_ ["TerminationProblem", "Hole"] \k -> assertBool (T.unpack k <> " in " <> show kinds) (k `elem` kinds)
+    , testCase "a module that is loaded from its interface has the marks of its warnings" $ do
+        let marksOfWarn = session root do
+              (doc, _) <- openChecked "Warn.agda"
+              r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) (J.object ["textDocument" .= doc])
+              either (fail . show) (pure . (^.. values . key "kind" . _String)) (r ^. L.result)
+        marksOfWarn >>= (@?= ["Deadcode"])
+        marksOfWarn >>= (@?= ["Deadcode"])
+    , testCase "the mark of a missing definition goes once the definition is there" $ session root do
+        let signature = "module Undefined where\n\nopen import Nat\n\nidentity : ℕ → ℕ\n"
+            marks doc = do
+              r <- request (SMethod_CustomMethod (Proxy :: Proxy "agda/decorations")) (J.object ["textDocument" .= doc])
+              either (fail . show) (pure . (^.. values . key "kind" . _String)) (r ^. L.result)
+            edited doc text = changeDoc doc [TextDocumentContentChangeEvent (InR (TextDocumentContentChangeWholeDocument text))] >> waitForDiagnostics
+        liftIO (TIO.writeFile (root </> "Undefined.agda") signature)
+        doc <- createDoc "Undefined.agda" agda signature
+        _ <- waitForDiagnostics
+        before <- marks doc
+        _ <- edited doc (signature <> "identity n = n\n")
+        after <- marks doc
+        _ <- edited doc (signature <> "identity n = n\n\nx : ℕ\nx = Set\n")
+        failed <- marks doc
+        liftIO do
+          before @?= ["MissingDefinition"]
+          after @?= []
+          failed @?= []
     , testCase "postulates are told apart from functions by a token modifier" $ session root do
         (doc, _) <- openChecked "Problems.agda"
         toks <- getSemanticTokens doc

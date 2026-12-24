@@ -5,6 +5,8 @@ extension for VS Code and a plugin for Neovim. It checks a file as you edit it
 and shows the goals and errors in a panel beside the code. The commands and
 their keys are those of Agda's Emacs mode.
 
+<img src="docs/images/case-split.gif" width="834" alt="Defining a function in Neovim: a case split, then an expression for each hole, with the goals panel on the right">
+
 The server contains Agda as a library and does not run the `agda` program. Each
 server is therefore tied to one version of Agda, which is 2.9.0 unless you
 [build it for another](docs/AGDA-VERSIONS.md).
@@ -24,6 +26,16 @@ server is therefore tied to one version of Agda, which is 2.9.0 unless you
 - *Check project* reports the problems in modules that you do not have open.
 - Library files (`.agda-lib`) have completion and error messages too, and
   literate Agda works in every format that Agda reads.
+
+Here refine (`C-c C-r`) and auto (`C-c C-a`) complete a proof by induction. The
+panel shows what each hole still needs:
+
+<img src="docs/images/proof.gif" width="834" alt="Proving that addition is associative: the panel shows the goal and its context as each hole is filled">
+
+The type in a hover has links too. In Neovim, `K` shows it, a second `K` moves the
+cursor into it, and Enter opens the definition of the name under the cursor:
+
+<img src="docs/images/hover.gif" width="834" alt="A hover showing the type of a function, and a jump from a name in that type to its definition">
 
 ## Installation
 
@@ -71,9 +83,8 @@ double (suc n) = {! !}
 ```
 
 Type `zero` there and press `C-c C-SPC` to give it. `C-c C-f` moves to the next
-hole, where you can give `suc (suc (double n))`.
-
-![The same example in Neovim, with the goals panel on the right](docs/images/neovim.gif)
+hole, where you can give `suc (suc (double n))`. The first recording on this page
+shows these steps in Neovim.
 
 The guides for [VS Code](editor/vscode/README.md) and
 [Neovim](editor/nvim/README.md) have the rest of the keys and the settings. If

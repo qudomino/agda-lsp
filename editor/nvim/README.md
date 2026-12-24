@@ -42,8 +42,9 @@ normalised.
 
 `:Agda NAME` runs any command, and completes its name. Some have no key, such as
 `:Agda settings`, which chooses how types are printed, and `:Agda checkProject`.
-An expression can follow the name, as in `:Agda makeCase n`. To map keys of your
-own, set `keybindings = false` and use `<Cmd>Agda give<CR>`.
+An expression can follow the name, as in `:Agda makeCase n`. The panel names a
+command that runs for more than a second, and `:Agda cancel` stops it. To map
+keys of your own, set `keybindings = false` and use `<Cmd>Agda give<CR>`.
 
 ## The goals panel
 

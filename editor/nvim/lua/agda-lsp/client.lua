@@ -6,7 +6,7 @@ local M = {}
 
 M.name = "agda_lsp"
 
-local listeners = { checked = {}, progress = {}, display = {}, attached = {} }
+local listeners = { checked = {}, progress = {}, display = {}, attached = {}, detached = {}, answered = {} }
 
 function M.on(event, listener)
   table.insert(listeners[event], listener)
@@ -302,6 +302,18 @@ vim.api.nvim_create_autocmd("LspAttach", {
   callback = function(event)
     local client = vim.lsp.get_client_by_id(event.data.client_id)
     if client and client.name == M.name then emit("attached", event.buf) end
+  end,
+})
+
+vim.api.nvim_create_autocmd("LspDetach", {
+  group = group,
+  callback = function(event) emit("detached", event.buf, event.data.client_id) end,
+})
+
+vim.api.nvim_create_autocmd("LspRequest", {
+  group = group,
+  callback = function(event)
+    if event.data.request.type == "complete" then emit("answered", event.data.client_id, event.data.request_id) end
   end,
 })
 

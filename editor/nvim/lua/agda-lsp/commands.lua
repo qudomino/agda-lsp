@@ -19,6 +19,65 @@ local movesToNewHole = {
 
 local clientNames = { autoOne = "auto", solveOne = "solve", refineOrIntro = "refine" }
 
+local slowAfter = 1000
+local running = {}
+
+local function finish(command, outcome)
+  for i, other in ipairs(running) do
+    if other == command then
+      table.remove(running, i)
+      command.timer:close()
+      if command.slow then require("agda-lsp.panel").redraw() end
+      return command.done(outcome)
+    end
+  end
+end
+
+local function send(at, params)
+  return async.await(function(done)
+    local command = { name = at.name, client = at.client, bufnr = at.bufnr, done = done, timer = assert(vim.uv.new_timer()) }
+    table.insert(running, command)
+    local sent, id = at.client:request("workspace/executeCommand", params, function(err, result)
+      finish(command, { err = err and (err.message or tostring(err)), result = result ~= vim.NIL and result or nil })
+    end, at.bufnr)
+    if not sent then return finish(command, { err = "the server is not running" }) end
+    command.id = id
+    command.timer:start(slowAfter, 0, vim.schedule_wrap(function()
+      if not vim.list_contains(running, command) then return end
+      command.slow = true
+      vim.notify(("Agda: running %s; :Agda cancel stops it"):format(command.name))
+      require("agda-lsp.panel").redraw()
+    end))
+  end)
+end
+
+-- Neovim does not call a request's handler when the server answers that the request was cancelled (vim.lsp.rpc, handle_body), but it reports that it was answered, before it calls the handler of any other answer.
+clients.on("answered", function(client, id)
+  for _, command in ipairs(running) do
+    if command.client.id == client and command.id == id then
+      return vim.schedule(function() finish(command, { cancelled = true }) end)
+    end
+  end
+end)
+
+clients.on("detached", function(bufnr, client)
+  for _, command in ipairs(vim.list_slice(running)) do
+    if command.client.id == client and command.bufnr == bufnr then
+      command.client:cancel_request(command.id)
+      finish(command, { err = command.name .. " did not finish, because the file was closed or the server stopped" })
+    end
+  end
+end)
+
+function M.slow()
+  return vim.iter(running):filter(function(command) return command.slow end):map(function(command) return command.name end):totable()
+end
+
+function M.cancel()
+  if #running == 0 then return vim.notify("No Agda command is running.") end
+  for _, command in ipairs(running) do command.client:cancel_request(command.id) end
+end
+
 local function place()
   local win, bufnr = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
   if not config.isAgda(bufnr) then
@@ -37,7 +96,7 @@ local function run(at, command, args)
   local settings = config.forRoot(clients.rootOf(at.bufnr))
   require("agda-lsp.panel").open()
   local edited = movesToNewHole[command] and goals.expectNewHole(at.bufnr, at.win)
-  local err, result = async.request(at.client, "workspace/executeCommand", {
+  local outcome = send(at, {
     command = "agda.run",
     arguments = {
       {
@@ -51,9 +110,13 @@ local function run(at, command, args)
         flag = args.flag or false,
       },
     },
-  }, at.bufnr)
-  if err then vim.notify("agda-lsp: " .. err, vim.log.levels.ERROR) end
-  if edited then edited(result ~= nil and result.edited == true) end
+  })
+  if outcome.err then vim.notify("agda-lsp: " .. outcome.err, vim.log.levels.ERROR) end
+  if outcome.cancelled then
+    vim.notify(("Agda: %s cancelled"):format(at.name))
+    require("agda-lsp.panel").refreshSoon()
+  end
+  if edited then edited(outcome.result ~= nil and outcome.result.edited == true) end
 end
 
 local function plain(command)
@@ -157,6 +220,7 @@ local function root()
 end
 
 local anywhere = {
+  cancel = M.cancel,
   nextGoal = function() goals.jump(1) end,
   previousGoal = function() goals.jump(-1) end,
   restart = function() clients.restart() end,
@@ -178,7 +242,9 @@ function M.run(name, args)
   if anywhere[name] then return anywhere[name]() end
   if not withClient[name] then return vim.notify("agda-lsp: unknown command " .. name, vim.log.levels.ERROR) end
   local at = place()
-  if at then async.run(withClient[name], at, vim.deepcopy(args or {})) end
+  if not at then return end
+  at.name = name
+  async.run(withClient[name], at, vim.deepcopy(args or {}))
 end
 
 function M.fromCodeAction(argument, bufnr)

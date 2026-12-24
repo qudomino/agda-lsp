@@ -159,6 +159,13 @@ local function renderOutput()
   for _, response in ipairs(shown.responses) do renderResponse(response) end
 end
 
+local function renderRunning()
+  local names = require("agda-lsp.commands").slow()
+  if #names == 0 then return end
+  heading("Running", ":Agda cancel stops it")
+  for _, name in ipairs(names) do canvas:fresh():write(name, "AgdaPanelDim") end
+end
+
 local function status()
   local current = view.goals
   if current.checking then return "checking" end
@@ -175,6 +182,7 @@ local function render()
     local state = status()
     canvas:write(vim.fs.basename(vim.api.nvim_buf_get_name(view.bufnr)), "AgdaPanelFile")
     canvas:write("  " .. state, state == "has errors" and "AgdaPanelError" or "AgdaPanelDim")
+    renderRunning()
     local running = progress[view.bufnr]
     if running and #running.lines > 0 then
       heading("Checking")
@@ -197,6 +205,8 @@ local function render()
     vim.fn.winrestview(saved)
   end)
 end
+
+M.redraw = render
 
 local function sourceWindow()
   local win = vim.api.nvim_get_current_win()

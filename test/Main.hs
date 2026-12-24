@@ -52,6 +52,7 @@ import System.FilePath (takeFileName, (</>))
 import System.Mem (getAllocationCounter)
 import Test.Tasty
 import Test.Tasty.HUnit
+import Work (workTests)
 
 main :: IO ()
 main = do
@@ -219,7 +220,8 @@ tests :: FilePath -> TestTree
 tests root =
   testGroup
     "agda-lsp"
-    [ testCase "a module with holes checks without errors, and its goals are listed" $ session root do
+    [ workTests root
+    , testCase "a module with holes checks without errors, and its goals are listed" $ session root do
         (doc, diags) <- openChecked "Goals.agda"
         liftIO $ assertEqual "errors" [] [d | d <- diags, d ^. L.severity == Just DiagnosticSeverity_Error]
         g <- goals doc (Position 0 0)

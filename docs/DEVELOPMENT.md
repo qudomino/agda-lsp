@@ -40,6 +40,13 @@ To run only some of the server's tests, give a pattern:
 cabal test --test-show-details=direct --test-options='-p rename'
 ```
 
+One of these tests counts the bytes that the server allocates when it starts,
+opens a file, checks an edit, and answers hovers and a completion. It fails when
+one of them exceeds the figure recorded in `test/Work.hs` by more than a small
+margin. If it fails, look for work that need not be done. Raise the figure only
+for a feature that is worth the cost, in the same commit, and give the reason
+there. The test does not notice time spent waiting, such as for the disk.
+
 ## Common changes
 
 ### Adding a command

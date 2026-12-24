@@ -60,14 +60,7 @@ double n = ?
 ```
 
 After the check, the `?` becomes a hole, `{! !}`. Put the cursor in it, and the
-panel shows the goal:
-
-```
-Goal ?0
-Nat
-Context
-n : Nat
-```
+panel shows the goal, `Nat`, and its context, `n : Nat`.
 
 Press `C-c C-c` (Ctrl+C twice) to split on a variable, and enter `n`. The cursor
 moves into the first new hole:
@@ -79,6 +72,8 @@ double (suc n) = {! !}
 
 Type `zero` there and press `C-c C-SPC` to give it. `C-c C-f` moves to the next
 hole, where you can give `suc (suc (double n))`.
+
+![The same example in Neovim, with the goals panel on the right](docs/images/neovim.gif)
 
 The guides for [VS Code](editor/vscode/README.md) and
 [Neovim](editor/nvim/README.md) have the rest of the keys and the settings. If

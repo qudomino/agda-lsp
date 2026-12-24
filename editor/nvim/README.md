@@ -4,6 +4,8 @@ This plugin adds support for [Agda](https://github.com/agda/agda) to Neovim,
 through the agda-lsp language server. It adds a goals panel and the commands and
 keys of Agda's Emacs mode to what Neovim's own LSP client provides.
 
+![Defining a function with the goals panel open](../../docs/images/neovim.gif)
+
 ## Installation
 
 You need Neovim 0.11 or later, and [the server](../../README.md#installation),

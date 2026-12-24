@@ -1146,6 +1146,52 @@ tests root =
         text <- documentContents doc
         h <- getHover doc (positionOf "a₀ : A)" text)
         liftIO $ assertBool (show (hoverText h)) ("a₀ : A" `T.isInfixOf` hoverText h)
+    , testCase "hover and completion give the types of the last successful check after an edit that fails to check, and while a check runs" $ session root do
+        let text = T.unlines
+              [ "module BoundTypes where"
+              , ""
+              , "open import Agda.Builtin.Nat"
+              , "open import Agda.Builtin.Equality"
+              , ""
+              , "module M (A : Set) (size : A → Nat) where"
+              , "  double : (first : A) → Nat → Nat"
+              , "  double x n = size x + n"
+              , ""
+              , "fib : Nat → Nat"
+              , "fib zero = zero"
+              , "fib (suc zero) = suc zero"
+              , "fib (suc (suc n)) = fib n + fib (suc n)"
+              ]
+        liftIO (TIO.writeFile (root </> "BoundTypes.agda") text)
+        (doc, _) <- openChecked "BoundTypes.agda"
+        let answers = do
+              current <- documentContents doc
+              let typeOf needle = hoverText <$> getHover doc (positionOf needle current)
+                  Position l c = positionOf "size x + n" current
+              hovers <- mapM typeOf ["size : A", "first : A", "x n =", "n = size", "x + n"]
+              items <- getCompletions doc (Position l (c + 9))
+              pure (hovers, [(i ^. L.label, i ^. L.detail) | i <- items, i ^. L.kind == Just CompletionItemKind_Variable])
+            insert at new = TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range at at) Nothing new))
+        checked <- answers
+        again <- answers
+        changeDoc doc [insert (Position 0 0) "-- moved\n\n", insert (Position 8 0) "  wrong : nope\n"]
+        diags <- recheck
+        failed <- answers
+        changeDoc doc [insert (Position 0 0) "\n", insert (Position 17 0) ("\nslow : fib 40 ≡ 102334155\nslow = refl\n")]
+        liftIO (threadDelay 1500000)
+        t0 <- liftIO getCurrentTime
+        running <- answers
+        t1 <- liftIO getCurrentTime
+        _ <- sendRequest (SMethod_CustomMethod (Proxy :: Proxy "agda/abort")) J.Null
+        liftIO do
+          let types = [("A", Just "Set"), ("n", Just "Nat"), ("size", Just "A → Nat"), ("x", Just "A")]
+              bound = map (\t -> "```agda\n" <> t <> "\n```\n\n*bound variable*") ["size : A → Nat", "first : A", "x : A", "n : Nat", "x : A"]
+          assertEqual "after a check" (bound, types) checked
+          assertEqual "asked again" checked again
+          assertBool (show (map (^. L.message) diags)) (any ((== Just DiagnosticSeverity_Error) . (^. L.severity)) diags)
+          assertEqual "after an error" checked failed
+          assertEqual "during a check" checked running
+          assertBool ("answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 3)
     , testCase "the outline nests where blocks, submodules and record members" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         syms <- getDocumentSymbols doc

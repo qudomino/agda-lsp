@@ -49,7 +49,7 @@ local defaults = {
   prefixKey = "<leader>u",
   goalNumbers = true,
   decorations = { hidden = {} },
-  panel = { auto = true, position = "right", size = 0.38 },
+  panel = { auto = true, position = "right", size = 0.3 },
   sourceDirectory = "",
   projectSettings = nil,
 }

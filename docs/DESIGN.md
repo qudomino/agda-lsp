@@ -12,7 +12,7 @@ which files a typical change touches.
 | LSP client                  |  LSP over   | request handlers  (Server.hs)        |
 |   diagnostics, tokens, ...  |  stdin and  |        |                  |          |
 |                             |  stdout     |   snapshots           checks and     |
-| extension or plugin         | <---------> |   (plain data)        commands       |
+| extension or plugin         | <---------> |   (results)           commands       |
 |   goals panel, commands,    |  and agda/* |        ^                  |          |
 |   keys, marks in the text   |  messages   |        +------ Agda's state (one)    |
 +-----------------------------+             +--------------------------------------+
@@ -21,8 +21,8 @@ which files a typical change touches.
 The server is linked with Agda as a library. It checks the text of each open
 document and copies what the editor may ask for into a *snapshot*: the
 highlighting, the types of names, the goals, the diagnostics and so on. Most
-requests are answered from the snapshot, without using Agda. Goal commands do
-need Agda, and take turns with the checks.
+requests are answered from the snapshot, without waiting for Agda. Goal commands
+do need Agda, and take turns with the checks.
 
 | Module in `src/AgdaLsp` | Contents |
 |---|---|
@@ -45,6 +45,9 @@ Agda at a time. `Session` guards the state with a lock. It also saves a copy of
 the state for each open document, which `inDocument` restores before it runs
 some work. A command in file A after a check of file B therefore continues from
 A's state, and A is not checked again.
+
+The type of a variable is printed without the lock, in a copy of the state
+(`inCopyOf`), so that a hover does not wait for a check.
 
 The handlers run one after another on the thread that reads the messages, so
 they must return quickly. Anything that uses Agda or waits for a check runs on a
@@ -94,14 +97,18 @@ checks the open documents that import it again.
 
 ## Snapshots
 
-A snapshot is plain, fully evaluated data without references to Agda's state.
-Types are stored as printed text, since they can be printed only while the
-state is at hand. All the types that hovers and the panel normally show are
-therefore printed after each successful check.
+A snapshot is evaluated data, except for `snapBoundTypes`. The types of names,
+goals and metas are printed after each successful check, and stored as text.
 
-The exception is a variable bound by a lambda or a `let` with no goal in its
-scope. When you hover over one, `probeType` checks the file again with a hole in
-place of the variable, and reads its type from the context of that hole.
+The types of variables are printed only when a hover or completion asks for
+them, since a large module has thousands. For this, `snapBoundTypes` keeps the
+state that the check ended in, and remembers what it has printed. That state
+does not follow later edits. `snapMoved` records the edits, and converts
+positions between the checked text and the current one.
+
+A variable bound by a lambda or a `let` with no goal in its scope has no type in
+that state. When you hover over one, `probeType` checks the file again with a
+hole in place of the variable, and reads its type from the context of that hole.
 
 ### Following edits
 

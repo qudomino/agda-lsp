@@ -56,8 +56,8 @@ cabal test --test-show-details=direct --test-options='-p rename'
 ### Answering a request from the result of a check
 
 1. Add what you need to `Snapshot` in `src/AgdaLsp/Snapshot.hs`, and compute it
-   in `takeSnapshot`. It has to be plain data, because Agda's state is no longer
-   available when a request is answered.
+   in `takeSnapshot`, as plain data. If that would print many types after every
+   check, print them when they are asked for instead, as `BoundTypes` does.
 2. If it contains positions, move them in `remapSnapshotWith`.
 3. Decide what a failed check leaves of it, in `failedSnapshot` and
    `withLastGood`.

@@ -1,23 +1,16 @@
 # Agda for Neovim (agda-lsp)
 
 This plugin adds support for [Agda](https://github.com/agda/agda) to Neovim,
-through the agda-lsp language server. It starts the server for Agda files, shows
-the goals in a panel, and provides the commands and keys of Agda's Emacs mode.
-Neovim's own LSP client does the rest: diagnostics, semantic highlighting,
-definitions, references, symbols, rename and completion.
+through the agda-lsp language server. It adds a goals panel and the commands and
+keys of Agda's Emacs mode to what Neovim's own LSP client provides.
 
 ## Installation
 
-You need Neovim 0.11 or later, and the server, which is built from this
-repository. The [main README](../../README.md#installation) says what the build
-needs. This installs only the server, as `~/.local/bin/agda-lsp`:
+You need Neovim 0.11 or later, and [the server](../../README.md#installation),
+which `scripts/install.sh --no-extension` builds and installs.
 
-```sh
-scripts/install.sh --no-extension
-```
-
-The plugin is the directory `editor/nvim` of the repository and depends on no
-other plugin. With lazy.nvim, where `dir` is the place of your copy:
+The plugin is the directory `editor/nvim` of the repository. With lazy.nvim,
+where `dir` is the place of your copy:
 
 ```lua
 { dir = "~/git/agda-lsp/editor/nvim", main = "agda-lsp", lazy = false, opts = {} }
@@ -33,98 +26,44 @@ require("agda-lsp").setup({})
 Open an Agda file, and the panel appears on the right. If Neovim reports that
 `agda-lsp` is not on the `PATH`, set the option `server.path` to its full path.
 
-## Keys
+## Keys and commands
 
-The keys are those of [the table for VS Code](../vscode/README.md#keys), in
-normal and insert mode. That section also says which text a command uses and
-when it asks for an expression. The type that the helper function command finds
-is copied to the clipboard and the unnamed register.
-
-The Emacs mode's prefix `C-u` is `<leader>u` in normal mode, and you can press
-it up to three times before a chord. For example, `<leader>u<leader>u C-c C-,`
-shows the goal normalised, as `C-u C-u C-c C-,` does in the Emacs mode. Any
-other key cancels it.
-
-| Command | Once | Twice | Three times |
-|---|---|---|---|
-| give, refine | as `C-u` in the Emacs mode | the same | the same |
-| compute | unfold abstract definitions | use the `show` instance | weak head normal form |
-| show goals, auto, helper function, solve outside a goal | simplified | normalised | head normal form |
-| the other commands that show types | instantiated | normalised | head normal form |
-
-There are three things to know about these keys:
+The keys are [the same as in VS Code](../vscode/README.md#keys), in normal and
+insert mode. There are two things to know about them:
 
 - `C-,`, `C-.`, `C-;`, `C-=` and `C-?` reach Neovim only in a terminal with the
   kitty keyboard protocol, such as Ghostty, kitty, WezTerm or foot.
-- While the keys are mapped, a `C-c` on its own in insert mode takes effect only
-  after `timeoutlen`.
-- If you press `C-c` while Neovim is busy, Neovim takes it as an interrupt and
-  not as the start of a mapping.
+- A `C-c` on its own in insert mode takes effect only after `timeoutlen`, since
+  Neovim waits for the rest of the keys.
 
-To map your own keys instead, set `keybindings = false`, and call the commands
-as `require("agda-lsp").run("give")` or `<Cmd>Agda give<CR>`.
+The Emacs mode's prefix `C-u` is `<leader>u` in normal mode, and has the same
+effect on each command. For example, `<leader>u<leader>u C-c C-,` shows the goal
+normalised.
 
-## Commands
-
-`:Agda NAME` runs a command, with completion for the name. The names are the
-identifiers in the table of keys. An expression can follow, as in
-`:Agda makeCase n` or `:Agda compile GHC`, and `:Agda! give` is give with `C-u`.
-*Compile* writes the file first, since Agda compiles what is on disk.
-
-These have no key:
-
-| Name | |
-|---|---|
-| `panel` | open or close the panel |
-| `hover` | show the hover in colour (below) |
-| `settings` | choose the normalisation, the compute mode and the printing options |
-| `setComputeMode` | choose the compute mode |
-| `chooseAgda` | choose the Agda version |
-| `checkProject` | check the modules of the project that are not open |
-| `intro` | introduce a constructor or a lambda in the hole |
-| `version` | show Agda's version |
-| `showImplicit`, `hideImplicit` | show or hide implicit arguments |
-| `showIrrelevant`, `hideIrrelevant` | show or hide irrelevant arguments |
+`:Agda NAME` runs any command, and completes its name. Some have no key, such as
+`:Agda settings`, which chooses how types are printed, and `:Agda checkProject`.
+An expression can follow the name, as in `:Agda makeCase n`. To map keys of your
+own, set `keybindings = false` and use `<Cmd>Agda give<CR>`.
 
 ## The goals panel
 
-The panel shows the goal under the cursor with its context, the other goals, the
-unsolved metas, the errors and warnings, and the output of the last command.
-While a check is running, it shows Agda's messages. These keys work in it:
+The panel shows the goal under the cursor with its context, then the other
+goals, the errors, and the output of the last command. These keys work in it:
 
 | Key | |
 |---|---|
-| `<CR>`, `gd`, double click | go to the goal, meta, problem, location or definition under the cursor |
-| `K`, `gh` | show the type of the name under the cursor |
-| `s` | the display settings, as `:Agda settings` |
+| `<CR>`, `gd` | go to the item or definition under the cursor |
+| `K` | show the type of the name under the cursor |
+| `s` | choose how types are printed |
 | `x` | dismiss the last command's output |
-| `q` | close the panel |
-
-With the option `panel.auto`, the panel opens with the first Agda window of a
-tab page, and closes when the tab page shows no Agda file any more. If you close
-it with `q`, it stays closed in that tab page until you run a command.
-
-What you choose in the display settings and with `chooseAgda` is kept for each
-project, in `agda-lsp.json` in Neovim's state directory
-(`:echo stdpath("state")`).
+| `q` | close the panel; `:Agda panel` opens it again |
 
 ## Hover
 
-`K` in an Agda file is Neovim's own hover, which shows the types without
-colours. The plugin has its own version with the colours of the semantic
-highlighting. No key is mapped to it, so map one if you want it:
-
-```lua
-vim.api.nvim_create_autocmd("FileType", {
-  pattern = { "agda", "lagda-*" },
-  callback = function(event)
-    vim.keymap.set("n", "K", function() require("agda-lsp").hover() end, { buffer = event.buf })
-  end,
-})
-```
-
-Press the key a second time to move into the window. There, `<CR>` or `gd` goes
-to the definition of the name under the cursor.
+`K` in an Agda file is Neovim's own hover, which shows types without colours. To
+see them coloured and with links to definitions, map a key to
+`require("agda-lsp").hover()`. Press it a second time to move into the window,
+where `<CR>` goes to the definition of a name.
 
 ## Options
 
@@ -134,7 +73,7 @@ These are the options of `setup` with their defaults:
 {
   server = {
     path = "agda-lsp",
-    env = {},               -- environment variables for the server
+    env = {},               -- environment variables
     maxHeap = "",           -- the most heap memory, such as "8G"; "" is half of the memory, "0" no limit
   },
   agda = "",                -- an agda program whose version the server should match
@@ -145,13 +84,13 @@ These are the options of `setup` with their defaults:
   debounce = 300,           -- milliseconds without an edit before a check
   rewrite = "Simplified",   -- "AsIs", "Instantiated", "HeadNormal", "Simplified", "Normalised"
   computeMode = "DefaultCompute", -- "HeadCompute", "IgnoreAbstract", "UseShowInstance"
-  backend = "GHC",          -- no effect at present: compile asks for a backend unless you name one
+  backend = "GHC",          -- no effect at present: compile asks unless you name a backend
   keybindings = true,
   prefixKey = "<leader>u",  -- "" for none
   goalNumbers = true,       -- the number after each hole
-  decorations = { hidden = {} }, -- kinds of marks not to show, such as "CatchallClause"
+  decorations = { hidden = {} }, -- marks not to show, such as "CatchallClause"
   panel = {
-    auto = true,
+    auto = true,            -- open and close the panel with the Agda windows
     position = "right",     -- or "bottom"
     size = 0.38,            -- a fraction of the screen, or a number of columns or lines
   },
@@ -159,14 +98,7 @@ These are the options of `setup` with their defaults:
 }
 ```
 
-The options that VS Code has too are explained in more detail in [its table of
-settings](../vscode/README.md#settings), and the kinds of marks [under its
-colours](../vscode/README.md#colours).
-
-A project's root is the closest directory above the file with a `.agda-version`
-file or a `.git`, or else with a library file, or else the directory of the
-file. `projectSettings` can change every option for one project, except
-`keybindings`, `prefixKey`, `goalNumbers`, `panel` and `sourceDirectory`:
+For example, this uses Agda 2.8.0 in one project:
 
 ```lua
 projectSettings = function(root)
@@ -175,37 +107,15 @@ projectSettings = function(root)
 end
 ```
 
-The configuration of the LSP client can be extended with
-`vim.lsp.config("agda_lsp", { … })`.
+You can also choose the version with `:Agda chooseAgda`, or with a file in the
+project. The page on [Agda versions](../../docs/AGDA-VERSIONS.md) explains how.
+For a status line, `require("agda-lsp").status()` returns the version in use.
 
-If you turn on Neovim's inlay hints, the server shows the goal numbers as well.
-Set `goalNumbers = false` to see them once.
-
-## Highlight groups
-
-Names in the file, the panel and the coloured hover have the groups of semantic
-tokens, such as `@lsp.type.function.agda` and
-`@lsp.typemod.function.postulate.agda`. The marks in the text are named after
-their kinds: `AgdaHole`, `AgdaUnsolvedMeta`, `AgdaTerminationProblem` and so on.
-The panel has `AgdaPanelHeading`, `AgdaPanelHole`, `AgdaPanelError` and a few
-more, which are listed in `lua/agda-lsp/highlights.lua`.
-
-Before the first check, a syntax file colours keywords, comments, strings and
-pragmas.
-
-## Choosing an Agda version
-
-`:Agda chooseAgda` lists the servers that you have installed. It can also match
-an `agda` program, or write the version in use to a `.agda-version` file in the
-project's root. If there is no server for the version, the plugin offers to
-build one. The page on [Agda versions](../../docs/AGDA-VERSIONS.md) explains how
-to build them yourself and which setting takes precedence.
-
-`require("agda-lsp").status()` returns the version in use, for a status line,
-and an empty string in a buffer that is not Agda.
+The highlight groups for the marks and the panel are in
+`lua/agda-lsp/highlights.lua`.
 
 ## Limitations
 
-The limitations of the server are in the [main
-README](../../README.md#limitations). In particular, there is no input method
-for Unicode symbols, so you need another plugin for that.
+The limitations are those of the server, listed in the [main
+README](../../README.md#limitations). In particular, you need another plugin to
+type Unicode symbols.

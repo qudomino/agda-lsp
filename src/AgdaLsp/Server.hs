@@ -39,12 +39,12 @@ import Control.Concurrent.Async (Async, AsyncCancelled (..), async, cancel, wait
 import Control.Concurrent.MVar
 import Control.Concurrent.STM hiding (check)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, finally, fromException, throwIO, try)
+import Control.Exception (IOException, SomeException, displayException, evaluate, finally, fromException, throwIO, try)
 import Data.Bifunctor (bimap)
 import Data.Either (lefts)
 import Data.Functor ((<&>))
 import GHC.Generics (Generic)
-import Control.Lens ((&), (?~), (^.), (^?), _Just)
+import Control.Lens ((&), (.~), (?~), (^.), (^?), _Just)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Except (catchError)
@@ -190,11 +190,10 @@ handlers srv =
             case tokenAt s off of
               Just t
                 | tokAspect t == Just (Asp.Name (Just Asp.Bound) False) || tokAspect t == Just (Asp.Name (Just Asp.Bound) True)
-                , Nothing <- boundType s t
                 , Nothing <- goalAt s off ->
                     inBackground do
-                      probed <- probeType srv uri s t
-                      respond (Right (maybe (InR Null) InL (hoverAt s probed off)))
+                      ty <- variableType srv uri s t
+                      respond (Right (maybe (InR Null) InL (hoverAt s ty off)))
               _ -> respond (Right (maybe (InR Null) InL (hoverAt s Nothing off)))
     , requestHandler SMethod_TextDocumentDefinition \req respond -> do
         let p = req ^. L.params
@@ -247,7 +246,9 @@ handlers srv =
           case (found, prefix) of
             (Just s, Just prefix) -> liftIO (moduleItems (snapIncludeDirs s) prefix) >>= respond . Right . InL
             (Nothing, _) -> respond (Right (InL (keywordItems (srvKeywords srv))))
-            (Just s, Nothing) -> respond (Right (InL (completions (srvKeywords srv) s current (p ^. L.position))))
+            (Just s, Nothing) -> inBackground do
+              variables <- liftIO (variablesAt s (positionToOffset (snapText s) (p ^. L.position)))
+              respond (Right (InL (completions (srvKeywords srv) s variables current (p ^. L.position))))
     , requestHandler SMethod_TextDocumentSemanticTokensFull \req respond -> do
         let uri = req ^. L.params . L.textDocument . L.uri
         partial <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvPartial srv))
@@ -411,11 +412,10 @@ handlers srv =
               case tokenAt s off of
                 Just t
                   | tokAspect t `elem` [Just (Asp.Name (Just Asp.Bound) False), Just (Asp.Name (Just Asp.Bound) True)]
-                  , Nothing <- boundType s t
                   , Nothing <- goalAt s off ->
                       inBackground do
-                        probed <- probeType srv uri s t
-                        respond (Right (richHover s probed off))
+                        ty <- variableType srv uri s t
+                        respond (Right (richHover s ty off))
                 _ -> respond (Right (richHover s Nothing off))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) \req respond ->
         case J.parseEither (J.withObject "agda/location" \o -> (,,,) <$> o J..: "uri" <*> o J..: "file" <*> o J..: "module" <*> o J..: "offset") (req ^. L.params) of
@@ -878,12 +878,6 @@ progressiveHighlighting srv nuri ti = go 0
           go (IM.size toks)
         else go shown
 
-synchronous :: IO a -> IO (Either SomeException a)
-synchronous act =
-  try act >>= \case
-    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
-    r -> pure r
-
 publish :: Uri -> Maybe Int32 -> [Diagnostic] -> Lsp ()
 publish uri version ds = sendNotification SMethod_TextDocumentPublishDiagnostics (PublishDiagnosticsParams uri version ds)
 
@@ -973,6 +967,9 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
+variableType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
+variableType srv uri s t = liftIO (boundType s t) >>= maybe (probeType srv uri s t) (pure . Just)
+
 probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
 probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
   (Just file, Just site) -> do
@@ -1015,7 +1012,7 @@ data Part = Code [Piece] | Rows [[[Piece]]] | Prose T.Text
 data Piece = Plain T.Text | Typed Printed | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
 hoverParts :: Snapshot -> Maybe Printed -> Int -> Maybe (Range, [Part])
-hoverParts s probed off = case goalAt s off of
+hoverParts s variable off = case goalAt s off of
   Just g ->
     Just
       ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
@@ -1040,7 +1037,7 @@ hoverParts s probed off = case goalAt s off of
             Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
             Nothing -> case tokAspect t of
               Just (Asp.Name (Just Asp.Bound) _)
-                | Just ty <- boundType s t <|> probed -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
+                | Just ty <- variable -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
               Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
               Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
               aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
@@ -1061,8 +1058,8 @@ metaParts = \case
       typed = filter metaTyped metas
 
 hoverAt :: Snapshot -> Maybe Printed -> Int -> Maybe Hover
-hoverAt s probed off = do
-  (range, parts) <- hoverParts s probed off
+hoverAt s variable off = do
+  (range, parts) <- hoverParts s variable off
   let markdown = \case
         Prose t -> t
         Code pieces -> code (T.concat (map pieceText pieces))
@@ -1080,7 +1077,7 @@ hoverAt s probed off = do
   Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
 
 richHover :: Snapshot -> Maybe Printed -> Int -> J.Value
-richHover s probed off = case hoverParts s probed off of
+richHover s variable off = case hoverParts s variable off of
   Nothing -> J.Null
   Just (range, parts) ->
     J.object
@@ -1267,8 +1264,8 @@ moduleItems dirs prefix = do
     , not (T.null name)
     ]
 
-completions :: [T.Text] -> Snapshot -> Maybe TextIndex -> Position -> [CompletionItem]
-completions ks s current pos =
+completions :: [T.Text] -> Snapshot -> [(T.Text, Maybe T.Text)] -> Maybe TextIndex -> Position -> [CompletionItem]
+completions ks s variables current pos =
   case qualifier of
     Just alias | Just entries <- M.lookup alias (snapQualified s) -> map completionItem entries
     _ -> keywordItems ks <> map completionItem (snapScope s) <> locals
@@ -1278,7 +1275,6 @@ completions ks s current pos =
     before = sliceOffsets ti (positionToOffset ti (Position l 0)) (positionToOffset ti pos)
     word = T.dropWhile (== '.') (T.takeWhileEnd (\ch -> ch /= ' ' && ch `notElem` ("(){}[];@\"" :: String)) before)
     qualifier = if "." `T.isInfixOf` word then Just (T.dropWhileEnd (/= '.') word & T.dropEnd 1) else Nothing
-    off = positionToOffset (snapText s) pos
     defined =
       [ sliceOffsets (snapText s) (tokFrom t) (tokTo t)
       | t <- IM.elems (snapTokens s)
@@ -1286,11 +1282,8 @@ completions ks s current pos =
       , Just (Asp.Name (Just k) _) <- [tokAspect t]
       , k /= Asp.Bound
       ]
-    variables =
-      [ (x, printedText ty) | (from, to, vars) <- snapClauses s, from <= off, off <= to, (x, ty) <- vars ]
-        <> [ (x, printedText ty) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g ]
     locals =
-      [ (blankItem x) & L.kind ?~ CompletionItemKind_Variable & L.detail ?~ ty | (x, ty) <- M.toList (M.fromList variables) ]
+      [ (blankItem x) & L.kind ?~ CompletionItemKind_Variable & L.detail .~ ty | (x, ty) <- M.toList (M.fromList variables) ]
         <> [ (blankItem x) & L.kind ?~ CompletionItemKind_Function | x <- S.toList (S.fromList defined) ]
 
 completionItem :: Entry -> CompletionItem

@@ -15,6 +15,7 @@ module AgdaLsp.Text
   , utf16Length
   , Move
   , moveStart
+  , moveStartBack
   , moveEnd
   , moveRange
   , remapping
@@ -156,6 +157,15 @@ moveStart (Move rs) = foldl (>=>) Just [start r | r <- rs]
     start (Replacement from to len) off
       | off < from = Just off
       | off >= to = Just (off + len - (to - from))
+      | otherwise = Nothing
+
+-- | The offset that 'moveStart' moves to the given one.
+moveStartBack :: Move -> Int -> Maybe Int
+moveStartBack (Move rs) = foldl (>=>) Just [back r | r <- reverse rs]
+  where
+    back (Replacement from to len) off
+      | off < from = Just off
+      | off >= from + len = Just (off - len + (to - from))
       | otherwise = Nothing
 
 moveEnd :: Move -> Int -> Maybe Int

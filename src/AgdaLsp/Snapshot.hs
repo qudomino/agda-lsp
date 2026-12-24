@@ -22,6 +22,8 @@ module AgdaLsp.Snapshot
   , tokenAt
   , goalAt
   , boundType
+  , LocalVariables (..)
+  , variablesAt
   , offsetsIn
   , rangeAt
   , importOffset
@@ -87,7 +89,10 @@ import Data.Maybe (catMaybes, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Agda.TypeChecking.Errors.Names (typeErrorString)
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..), force)
+import Control.Exception (evaluate)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import AgdaLsp.Agda.Session (inCopyOf, synchronous)
 import Data.Foldable qualified as F
 import GHC.Generics (Generic)
 import Data.Int (Int32)
@@ -179,6 +184,11 @@ data Entry = Entry {entryName :: T.Text, entryKind :: T.Text, entryQualified :: 
   deriving stock (Generic)
   deriving anyclass (NFData)
 
+-- | The variables of a clause: its extent, its number, and their names.
+data LocalVariables = LocalVariables {localFrom :: Int, localTo :: Int, localClause :: Int, localNames :: [T.Text]}
+  deriving stock (Generic)
+  deriving anyclass (NFData)
+
 data Snapshot = Snapshot
   { snapFile :: FilePath
   , snapVersion :: Int32
@@ -194,8 +204,10 @@ data Snapshot = Snapshot
   , snapSymbols :: [Symbol]
   , snapModuleFiles :: M.Map T.Text FilePath
   , snapImports :: Set.Set FilePath
-  , snapClauses :: [(Int, Int, [(T.Text, Printed)])]
-  , snapBound :: M.Map Int Printed
+  , snapClauses :: [LocalVariables]
+  , snapInGoals :: M.Map Int Printed
+  , snapBoundTypes :: Maybe BoundTypes
+  , snapMoved :: Move
   , snapLastGood :: Bool
   , snapExported :: Maybe (Set.Set (T.Text, Int))
   , snapDeclarations :: [(Int, Int)]
@@ -234,8 +246,9 @@ remapSnapshotWith moveSpan move version text s =
     , snapMetas = [m {metaRange = r, metaPrinted = printed (metaPrinted m)} | m <- snapMetas s, Just r <- [traverse range (metaRange m)]]
     , snapDiagnostics = [d {diagRange = r, diagFixes = mapMaybe fix (diagFixes d)} | d <- snapDiagnostics s, Just r <- [traverse range (diagRange d)]]
     , snapSymbols = mapMaybe symbol (snapSymbols s)
-    , snapClauses = [(a, b, [(x, printed ty) | (x, ty) <- vs]) | (f, t, vs) <- snapClauses s, Just (a, b) <- [range (f, t)]]
-    , snapBound = M.fromList [(a, printed ty) | (site, ty) <- M.toList (snapBound s), Just a <- [moveStart move site]]
+    , snapClauses = [vs {localFrom = a, localTo = b} | vs <- snapClauses s, Just (a, b) <- [range (localFrom vs, localTo vs)]]
+    , snapInGoals = M.fromList [(a, printed ty) | (site, ty) <- M.toList (snapInGoals s), Just a <- [moveStart move site]]
+    , snapMoved = snapMoved s `andThen` move
     , snapDeclarations = mapMaybe range (snapDeclarations s)
     , snapModuleSites = M.mapMaybe (\(f, off) -> if f == snapFile s then (f,) <$> moveStart move off else Just (f, off)) (snapModuleSites s)
     }
@@ -243,7 +256,7 @@ remapSnapshotWith moveSpan move version text s =
     range = moveRange move
     here d = dsFile d == Just (snapFile s)
     site d = if here d then maybe d (\p -> d {dsPos = p}) (moveStart move (dsPos d)) else d
-    printed p = p {printedSegments = map (moveSegment (snapFile s) (moveStart move)) (printedSegments p)}
+    printed = movePrinted (snapFile s) move
     token t = do
       (a, b) <- moveSpan (tokFrom t, tokTo t)
       Just t {tokFrom = a, tokTo = b, tokDef = site <$> tokDef t}
@@ -253,6 +266,9 @@ remapSnapshotWith moveSpan move version text s =
     symbol sym = do
       (a, b) <- range (symFrom sym, symTo sym)
       Just sym {symFrom = a, symTo = b, symChildren = mapMaybe symbol (symChildren sym)}
+
+movePrinted :: FilePath -> Move -> Printed -> Printed
+movePrinted file move p = p {printedSegments = map (moveSegment file (moveStart move)) (printedSegments p)}
 
 withLastGood :: Snapshot -> Snapshot -> Snapshot
 withLastGood good failed =
@@ -264,7 +280,9 @@ withLastGood good failed =
     , snapSymbols = snapSymbols good
     , snapDeclarations = snapDeclarations good
     , snapClauses = snapClauses good
-    , snapBound = snapBound good
+    , snapInGoals = snapInGoals good
+    , snapBoundTypes = snapBoundTypes good
+    , snapMoved = snapMoved good
     , snapExported = snapExported good
     , snapModuleSites = snapModuleSites good
     , snapLastGood = True
@@ -294,10 +312,23 @@ editInsideGoal version text s = do
 -- | The type of a bound variable, from the binding sites of the clauses'
 --   pattern variables, of the variables in goals' contexts, and of module
 --   parameters.
-boundType :: Snapshot -> Token -> Maybe Printed
+boundType :: Snapshot -> Token -> IO (Maybe Printed)
 boundType s t = case tokDef t of
-  Just site | dsFile site == Just (snapFile s) -> M.lookup (dsPos site) (snapBound s)
-  _ -> Nothing
+  Just site
+    | dsFile site /= Just (snapFile s) -> pure Nothing
+    | Just ty <- M.lookup (dsPos site) (snapInGoals s) -> pure (Just ty)
+    | Just types <- snapBoundTypes s, Just checked <- moveStartBack (snapMoved s) (dsPos site) ->
+        fmap (movePrinted (snapFile s) (snapMoved s)) <$> typeBoundAt types checked
+  _ -> pure Nothing
+
+-- | The variables of the clauses and goals around an offset, each with its
+--   type if Agda can print it.
+variablesAt :: Snapshot -> Int -> IO [(T.Text, Maybe T.Text)]
+variablesAt s off = do
+  inClauses <- forM [vs | vs <- snapClauses s, localFrom vs <= off, off <= localTo vs] \vs -> do
+    types <- maybe (pure []) (`typesInClause` localClause vs) (snapBoundTypes s)
+    pure (zip (localNames vs) (map (Just . printedText) types <> repeat Nothing))
+  pure (concat inClauses <> [(x, Just (printedText ty)) | g <- snapGoals s, goalFrom g <= off, off <= goalTo g, (x, ty) <- goalContext' g])
 
 goalAt :: Snapshot -> Int -> Maybe Goal
 goalAt s off = case sortOn (\g -> goalTo g - goalFrom g) [g | g <- snapGoals s, goalFrom g <= off, off <= goalTo g] of
@@ -317,16 +348,16 @@ takeSnapshot index file version text result printed metas = do
     checked <- getSignature
     let signature = if HMap.null (checked ^. sigDefinitions) then iSignature iface else checked
         own = [(q, d) | (q, d) <- HMap.toList (signature ^. sigDefinitions), not (defCopy d)]
+        clauses = [(from, to, cl) | (_, d) <- own, Function {funClauses = cls} <- [theDef d], cl <- cls, Just (from, to) <- [offsetsIn file (clauseFullRange cl)]]
     let record = printedWith index modules
-    (names, symbols, (clauses, declared)) <- localScope do
+    (names, symbols, types) <- localScope do
       setScope inside
       refreshInverseScope
       found <- nameInfos record index modules own wanted
       renamed <- renamedNames record inside (Set.filter (not . (`M.member` found)) wanted)
       syms <- documentSymbols file ti (iModuleName iface) own
-      cls <- clauseVariables record file own
-      binders <- typeBinders record file own (M.elems (signature ^. sigSections))
-      pure (found <> renamed, syms, (cls, binders))
+      types <- newBoundTypes record file (map snd own) (M.elems (signature ^. sigSections)) [cl | (_, _, cl) <- clauses]
+      pure (found <> renamed, syms, types)
     goals <- fmap catMaybes . forM ips $ \ii -> do
       ip <- lookupInteractionPoint ii
       ctx <- goalContext record file ii
@@ -354,8 +385,10 @@ takeSnapshot index file version text result printed metas = do
         , snapSymbols = symbols
         , snapModuleFiles = modules
         , snapImports = imports
-        , snapClauses = [(from, to, vars) | (from, to, vars, _) <- clauses]
-        , snapBound = M.fromList (declared <> concat [sites | (_, _, _, sites) <- clauses] <> concatMap goalSites goals)
+        , snapClauses = [LocalVariables from to n [T.pack (fst (unDom dom)) | dom <- telToList (clauseTel cl)] | (n, (from, to, cl)) <- zip [0 ..] clauses]
+        , snapInGoals = M.fromList (concatMap goalSites goals)
+        , snapBoundTypes = Just types
+        , snapMoved = mempty
         , snapLastGood = False
         , snapExported = Just (exportedSites (iModuleName iface) inside)
         , snapDeclarations = foldDecl (\d -> maybeToList (offsetsIn file (P.getRange d))) (C.modDecls (srcModule (crSource result)))
@@ -393,24 +426,75 @@ printedWith index modules doc = do
   kinds <- siteKinds index [doc] `catchError` \_ -> pure M.empty
   pure (Printed (T.pack (render doc)) (segmentsOf modules kinds doc))
 
--- | Each clause's extent and variables, with the types of the pattern
---   variables bound in its left-hand side by their binding sites.
-clauseVariables :: Record -> FilePath -> [(A.QName, Definition)] -> TCM [(Int, Int, [(T.Text, Printed)], [(Int, Printed)])]
-clauseVariables record file defs =
-  fmap concat . forM defs $ \(_, d) -> case theDef d of
-    Function {funClauses = cls} -> fmap catMaybes . forM cls $ \cl ->
-      case offsetsIn file (clauseFullRange cl) of
-        Just (from, to) -> do
-          vars <- telescopeVariables record (telToList (clauseTel cl)) `catchError` \_ -> pure []
-          let sites =
-                [ (at, ty)
-                | (x, i) <- writtenVariables (namedClausePats cl)
-                , Just (at, _) <- [offsetsIn file (A.nameBindingSite x)]
-                , Just (_, ty) <- [vars !? (length vars - 1 - i)]
-                ]
-          pure (Just (from, to, vars, sites))
-        Nothing -> pure Nothing
-    _ -> pure []
+-- | The types of the variables that a checked module's signatures, sections
+--   and clauses bind, each printed when it is first asked for, in the state
+--   that the check ended in. Sites are offsets in the checked text, and
+--   clauses are numbered as in 'snapClauses'.
+data BoundTypes = BoundTypes
+  { typeBoundAt :: Int -> IO (Maybe Printed)
+  , typesInClause :: Int -> IO [Printed]
+  }
+
+instance NFData BoundTypes where
+  rnf BoundTypes {} = ()
+
+newBoundTypes :: Record -> FilePath -> [Definition] -> [Section] -> [Clause] -> TCM BoundTypes
+newBoundTypes record file defs sections clauses = do
+  checked <- getTC
+  let printing :: NFData a => a -> TCM a -> IO a
+      printing failed act = either (const failed) id <$> synchronous (evaluate . force =<< inCopyOf checked act)
+  liftIO $
+    BoundTypes
+      <$> remembering (printing Nothing . typeAtSite record file defs sections clauses)
+      <*> remembering (\n -> printing [] (maybe (pure []) (telescopeTypes record . telToList . clauseTel) (clauses !? n)))
+
+remembering :: Ord k => (k -> IO a) -> IO (k -> IO a)
+remembering act = do
+  results <- newIORef M.empty
+  pure \k ->
+    readIORef results >>= \known -> case M.lookup k known of
+      Just a -> pure a
+      Nothing -> do
+        a <- act k
+        atomicModifyIORef' results ((,a) . M.insert k a)
+
+-- | The type of the variable bound at an offset. A variable of a clause's
+--   left-hand side has the type it has there, and a parameter that several
+--   definitions share the type it has in the last of them.
+typeAtSite :: Record -> FilePath -> [Definition] -> [Section] -> [Clause] -> Int -> TCM (Maybe Printed)
+typeAtSite record file defs sections clauses site =
+  firstJust $
+    map inClause (reverse clauses)
+      <> map (inTopContext . inType . defType) (reverse defs)
+      <> map (inTopContext . inTelescope . _secTelescope) (reverse sections)
+  where
+    boundHere r = fmap fst (offsetsIn file r) == Just site
+    inClause cl =
+      firstJust
+        [ typeInTelescope record (telToList (clauseTel cl)) i
+        | (x, i) <- reverse (writtenVariables (namedClausePats cl))
+        , boundHere (A.nameBindingSite x)
+        ]
+    inType :: Type -> TCM (Maybe Printed)
+    inType t = case unEl t of
+      Pi dom b -> inBinding dom b inType
+      _ -> pure Nothing
+    inTelescope :: Telescope -> TCM (Maybe Printed)
+    inTelescope = \case
+      EmptyTel -> pure Nothing
+      ExtendTel dom tel -> inBinding dom tel inTelescope
+    inBinding :: Subst a => Dom Type -> Abs a -> (a -> TCM (Maybe Printed)) -> TCM (Maybe Printed)
+    inBinding dom rest continue =
+      firstJust
+        [ underAbstraction dom rest continue
+        , inType (unDom dom)
+        , if maybe False (boundHere . P.getRange) (domName dom) then Just <$> (record =<< prettyTCM (unDom dom)) else pure Nothing
+        ]
+
+firstJust :: [TCM (Maybe a)] -> TCM (Maybe a)
+firstJust = \case
+  [] -> pure Nothing
+  act : rest -> (act `catchError` \_ -> pure Nothing) >>= maybe (firstJust rest) (pure . Just)
 
 writtenVariables :: [NamedArg DeBruijnPattern] -> [(A.Name, Int)]
 writtenVariables = concatMap (variables . namedArg)
@@ -422,37 +506,17 @@ writtenVariables = concatMap (variables . namedArg)
       DefP _ _ ps -> writtenVariables ps
       _ -> []
 
-typeBinders :: Record -> FilePath -> [(A.QName, Definition)] -> [Section] -> TCM [(Int, Printed)]
-typeBinders record file defs sections = do
-  inSections <- forM sections \sec -> inTopContext (telescopeBound (_secTelescope sec)) `catchError` \_ -> pure []
-  inTypes <- forM defs \(_, d) -> inTopContext (typeBound (defType d)) `catchError` \_ -> pure []
-  pure (concat (inSections <> inTypes))
-  where
-    typeBound :: Type -> TCM [(Int, Printed)]
-    typeBound t = case unEl t of
-      Pi dom b -> bound dom b typeBound
-      _ -> pure []
-    telescopeBound :: Telescope -> TCM [(Int, Printed)]
-    telescopeBound = \case
-      EmptyTel -> pure []
-      ExtendTel dom tel -> bound dom tel telescopeBound
-    bound :: Subst a => Dom Type -> Abs a -> (a -> TCM [(Int, Printed)]) -> TCM [(Int, Printed)]
-    bound dom rest continue = do
-      here <- case domName dom >>= offsetsIn file . P.getRange of
-        Just (from, _) -> (\ty -> [(from, ty)]) <$> (record =<< prettyTCM (unDom dom))
-        Nothing -> pure []
-      inner <- typeBound (unDom dom)
-      later <- underAbstraction dom rest continue
-      pure (here <> inner <> later)
+-- | The type of the variable with the given de Bruijn index under a
+--   telescope.
+typeInTelescope :: Record -> [Dom (String, Type)] -> Int -> TCM (Maybe Printed)
+typeInTelescope record tel i = case splitAt (length tel - 1 - i) tel of
+  (before, dom : _) -> foldr addContext (Just <$> (record =<< prettyTCM (snd (unDom dom)))) before
+  _ -> pure Nothing
 
-telescopeVariables :: Record -> [Dom (String, Type)] -> TCM [(T.Text, Printed)]
-telescopeVariables record = \case
+telescopeTypes :: Record -> [Dom (String, Type)] -> TCM [Printed]
+telescopeTypes record = \case
   [] -> pure []
-  dom : rest -> do
-    let (x, t) = unDom dom
-    ty <- record =<< prettyTCM t
-    later <- addContext dom (telescopeVariables record rest)
-    pure ((T.pack x, ty) : later)
+  dom : rest -> (:) <$> (record =<< prettyTCM (snd (unDom dom))) <*> addContext dom (telescopeTypes record rest)
 
 -- | A goal's context: each variable's name and type, and its binding site
 --   when it is in this file.
@@ -563,7 +627,9 @@ failedSnapshot file version text err shown previous = do
       , snapModuleFiles = modules
       , snapImports = loaded <> failing <> maybe Set.empty snapImports previous
       , snapClauses = []
-      , snapBound = maybe M.empty snapBound previous
+      , snapInGoals = maybe M.empty snapInGoals previous
+      , snapBoundTypes = Nothing
+      , snapMoved = mempty
       , snapLastGood = False
       , snapExported = snapExported =<< previous
       , snapDeclarations = maybe [] snapDeclarations previous

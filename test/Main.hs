@@ -6,7 +6,9 @@ module Main (main) where
 import Agda.Syntax.Parser qualified as AP
 import Agda.Syntax.Parser.Tokens qualified as AT
 import AgdaLsp.Keywords (keywordCandidates, keywords, lexedKeywords)
-import AgdaLsp.Snapshot (importOffset)
+import AgdaLsp.Agda.Session qualified as Agda
+import AgdaLsp.SiteIndex (newSiteIndex)
+import AgdaLsp.Snapshot (importOffset, takeSnapshot)
 import AgdaLsp.Agda.Compat (parseModule)
 import Agda.Syntax.Position (mkRangeFile)
 import Agda.Utils.FileName (absolute)
@@ -20,6 +22,8 @@ import Control.Lens ((^.), (^..), (^?))
 import Language.Haskell.TH qualified as TH
 import Control.Applicative.Combinators (manyTill, skipManyTill)
 import Control.Concurrent (threadDelay)
+import Control.DeepSeq (force)
+import Control.Exception (evaluate)
 import Control.Monad (filterM, forM_, when)
 import Data.Time (diffUTCTime, getCurrentTime)
 import Control.Monad.IO.Class (liftIO)
@@ -44,6 +48,7 @@ import System.Directory
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Environment (setEnv)
 import System.FilePath (takeFileName, (</>))
+import System.Mem (getAllocationCounter)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -1192,6 +1197,31 @@ tests root =
           assertEqual "after an error" checked failed
           assertEqual "during a check" checked running
           assertBool ("answered after " <> show (diffUTCTime t1 t0)) (diffUTCTime t1 t0 < 3)
+    , testCase "taking a snapshot allocates less than a tenth of what the check does, however many variables the module binds" do
+        let file = root </> "Wide.agda"
+            numbered f = [f (T.pack (show i)) | i <- [1 .. 40 :: Int]]
+            binding i = "p" <> i <> " : (x y z : Nat) → x ≡ y → y ≡ z → x ≡ z"
+            text = T.unlines $
+              ["module Wide where", "", "open import Agda.Builtin.Nat", "open import Agda.Builtin.Equality", "", "record R : Set where", "  constructor c", "  field"]
+                <> numbered (\i -> "    " <> binding i)
+                <> concat (numbered \i -> ["", "f" <> i <> " : R → Nat", "f" <> i <> " (c " <> T.unwords (numbered ("p" <>)) <> ") = zero"])
+                <> concat (numbered \i -> ["", "module M" <> i <> " " <> T.unwords (numbered \j -> "(" <> binding j <> ")") <> " where"])
+            allocated act = do
+              before <- liftIO getAllocationCounter
+              a <- act
+              after <- liftIO getAllocationCounter
+              pure (a, before - after)
+        TIO.writeFile file text
+        agdaSession <- Agda.newSession
+        sites <- newSiteIndex
+        (checking, copying) <- Agda.inDocument agdaSession file do
+          (loaded, checking) <- allocated (Agda.loadText [] file text)
+          case loaded of
+            Left _ -> liftIO (assertFailure "the module does not check")
+            Right result -> do
+              (_, copying) <- allocated (liftIO . evaluate . force =<< takeSnapshot sites file 1 text result M.empty [])
+              pure (checking, copying)
+        assertBool ("bytes allocated by the check: " <> show checking <> ", by the snapshot: " <> show copying) (copying * 10 < checking)
     , testCase "the outline nests where blocks, submodules and record members" $ session root do
         (doc, _) <- openChecked "Outline.agda"
         syms <- getDocumentSymbols doc

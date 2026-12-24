@@ -11,6 +11,8 @@ module AgdaLsp.Agda.Session
   , loadText
   , runInteractionCommand
   , withAgda
+  , inCopyOf
+  , synchronous
   , ProjectState
   , newProjectState
   , inProject
@@ -44,7 +46,7 @@ import Agda.Utils.Time (getClockTime)
 import Agda.Utils.WithDefault (lensKeepDefault)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM (newTChanIO, newTVarIO)
-import Control.Exception (IOException, bracket_, finally, onException, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket_, finally, fromException, onException, throwIO, try)
 import Control.Monad (mfilter, when)
 import Data.ByteString qualified as BS
 import AgdaLsp.Text (agdaText, readSourceText)
@@ -155,6 +157,20 @@ withAgda s act = withMVar (sesLock s) \_ -> do
   runTC s act `finally` do
     after <- readTCStateRef (sesTC s)
     writeTCStateRef (sesTC s) (set lensPersistentState (after ^. lensPersistentState) before)
+
+-- | Runs Agda work in a copy of a state, without the session's lock, so that
+--   it does not wait for a check. What the work does to the state is dropped.
+inCopyOf :: TCState -> TCM a -> IO a
+inCopyOf st act = do
+  ref <- newTCStateRef st
+  unTCM act ref environment
+
+-- | Runs an action and catches its exceptions, but not one thrown to cancel it.
+synchronous :: IO a -> IO (Either SomeException a)
+synchronous act =
+  try act >>= \case
+    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+    r -> pure r
 
 -- | The state of one piece of work across the modules of a project, such as
 --   checking them all: it starts afresh and is kept between the calls of

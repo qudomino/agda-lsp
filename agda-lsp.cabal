@@ -96,6 +96,7 @@ test-suite tests
     bytestring,
     aeson,
     containers,
+    deepseq,
     directory,
     filepath,
     lens,

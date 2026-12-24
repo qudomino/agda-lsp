@@ -46,7 +46,7 @@ import Data.Functor ((<&>))
 import GHC.Generics (Generic)
 import Control.Lens ((&), (.~), (?~), (^.), (^?), _Just)
 import Control.Monad
-import Control.Monad.IO.Class (liftIO)
+import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Except (catchError)
 import Control.Monad.State (lift)
 import Data.Aeson ((.=))
@@ -108,6 +108,7 @@ data Server = Server
   , srvIndex :: TVar (M.Map FilePath (Hash, Indexed))
   , srvProjectDiagnostics :: TVar (S.Set FilePath)
   , srvLibraryChecks :: TVar (M.Map NormalizedUri (Async ()))
+  , srvFiles :: TVar (M.Map NormalizedUri FilePath)
   }
 
 
@@ -123,7 +124,7 @@ type Lsp = LspM Config
 run :: IO Int
 run = do
   session <- newSession
-  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty
+  srv <- Server session <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO False <*> newTVarIO M.empty <*> newTVarIO M.empty <*> newTVarIO [] <*> newSiteIndex <*> keywords <*> newTVarIO M.empty <*> newTVarIO S.empty <*> newTVarIO M.empty <*> newTVarIO M.empty
   runServer
     ServerDefinition
       { defaultConfig = Config 300 [] M.empty False
@@ -159,7 +160,10 @@ handlers srv =
     , notificationHandler SMethod_TextDocumentDidOpen \msg -> do
         let item = msg ^. L.params . L.textDocument
             nuri = toNormalizedUri (item ^. L.uri)
-        liftIO (atomically (modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))))
+        file <- documentFile srv (item ^. L.uri)
+        liftIO $ atomically do
+          modifyTVar' (srvFiles srv) (M.alter (const file) nuri)
+          modifyTVar' (srvEdits srv) (M.insert nuri (Edits (item ^. L.text) (item ^. L.version) []))
         onLoad <- cfgOnLoad <$> getConfig
         if isJust (libraryFile nuri) then checkLibrary srv True nuri else unless onLoad (void (schedule srv True nuri))
     , notificationHandler SMethod_TextDocumentDidChange \msg -> do
@@ -206,11 +210,12 @@ handlers srv =
         let p = req ^. L.params
         fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
           snaps <- liftIO (readTVarIO (srvSnapshots srv))
+          own <- documentFile srv (p ^. L.textDocument . L.uri)
           let target = found >>= \s -> tokenAt s (positionToOffset (snapText s) (p ^. L.position)) >>= tokDef
               includeDecl = p ^. L.context . L.includeDeclaration
               wanted t site = sameSite (tokDef t) site && (includeDecl || not (tokHere t))
           case (target, found) of
-            (Just site, Just s) | Just _ <- dsFile site, Just file <- uriToFilePath (p ^. L.textDocument . L.uri) -> inBackground do
+            (Just site, Just s) | Just _ <- dsFile site, Just file <- own -> inBackground do
               closedUses <- liftIO (synchronous (closedModuleUses srv file (indexedText (snapText s))))
               respond . Right . InL $
                 [ Location (fromNormalizedUri u) (rangeOfOffsets (snapText o) (tokFrom t) (tokTo t))
@@ -240,7 +245,8 @@ handlers srv =
             uri = p ^. L.textDocument . L.uri
         onLibrary srv uri (\args file ti -> liftIO (libraryCompletions args file ti (p ^. L.position)) >>= respond . Right . InL) $ anySnapshot srv uri \_ -> do
           found <- storedSnapshot srv uri
-          case (found, uriToFilePath uri) of
+          own <- documentFile srv uri
+          case (found, own) of
             (Just s, Just file) -> inBackground do
               cursor <- liftIO (cursorAt file (snapText s) (positionToOffset (snapText s) (p ^. L.position)))
               items <- liftIO case importedPrefix cursor of
@@ -340,8 +346,9 @@ handlers srv =
     , requestHandler SMethod_TextDocumentRename \req respond -> do
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
-        fromSnapshot srv uri \found ->
-          case (found, uriToFilePath uri) of
+        fromSnapshot srv uri \found -> do
+          own <- documentFile srv uri
+          case (found, own) of
             (Just s, Just file) -> inBackground (liftIO (renameIn srv file s (p ^. L.position) (p ^. L.newName)) >>= respond . bimap refused InL)
             _ -> respond (Left (refused nothingToRename))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/goals")) \req respond ->
@@ -352,7 +359,8 @@ handlers srv =
             version <- fmap virtualFileVersion <$> getVirtualFile (toNormalizedUri uri)
             stored <- liftIO (M.lookup (toNormalizedUri uri) <$> readTVarIO (srvSnapshots srv))
             let state = (checking, maybe True (\s -> maybe False (snapVersion s <) version) stored)
-            case (found, rw, uriToFilePath uri) of
+            own <- documentFile srv uri
+            case (found, rw, own) of
               (Just s, Just r, Just file) | r /= Simplified, snapLoaded s || snapLastGood s -> inBackground do
                 adjust <- stateMove srv (toNormalizedUri uri) file
                 config <- getConfig
@@ -388,7 +396,8 @@ handlers srv =
           Right (uri, m, off) -> inBackground do
             snaps <- liftIO (readTVarIO (srvSnapshots srv))
             let known = [n | s <- M.elems snaps, (DefSite dm _ dp, n) <- M.toList (snapNames s), dm == m, dp == off]
-            case (known, uriToFilePath uri) of
+            own <- documentFile srv uri
+            case (known, own) of
               (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= printedText (niType n), "kind" .= niKind n]))
               ([], Just file) -> do
                 found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt (srvSites srv) m off)))))
@@ -464,8 +473,8 @@ projectFiles :: Server -> FilePath -> T.Text -> IO ([FilePath], M.Map FilePath S
 projectFiles srv file text = do
   files <- sourceFiles =<< withAgda (srvSession srv) (projectDirectories file text)
   snaps <- readTVarIO (srvSnapshots srv)
-  open <- forM (M.toList snaps) \(u, snap) -> forM (uriToFilePath (fromNormalizedUri u)) \f -> (,snap) <$> canonicalizePath f
-  pure (files, M.fromList (catMaybes open))
+  opened <- readTVarIO (srvFiles srv)
+  pure (files, M.fromList (M.elems (M.intersectionWith (,) opened snaps)))
 
 -- | The uses of names in the modules of a file's project that are not open,
 --   for those without errors.
@@ -482,7 +491,7 @@ closedModuleUses srv file text = do
 -- | Checks the modules of a document's project that are not open, as far as
 --   their interfaces are out of date, and reports their errors and warnings.
 checkProject :: Server -> Uri -> Lsp (Either T.Text J.Value)
-checkProject srv uri = case uriToFilePath uri of
+checkProject srv uri = documentFile srv uri >>= \case
   Nothing -> pure (Left "the document is not a file")
   Just file -> do
     vf <- getVirtualFile (toNormalizedUri uri)
@@ -544,7 +553,9 @@ renameIn srv file s pos new = case renameable s pos of
     plain <- isPlainName new
     if
       | not plain -> pure (Left ("\"" <> new <> "\" is not a name without dots, underscores or spaces"))
-      | snapLoaded s && usedOnlyHere s t site -> let here = inSnapshot (filePathToUri file) s in pure (renameEdits site new here [here])
+      | snapLoaded s && usedOnlyHere s t site -> do
+          here <- (`inSnapshot` s) <$> fileUri srv file
+          pure (renameEdits site new here [here])
       | otherwise -> (>>= uncurry (renameEdits site new)) <$> projectUses srv file s site
 
 -- | The edits that rename a name, given the file that defines it and all the
@@ -582,7 +593,7 @@ projectUses srv file s site = do
   defining <- traverse canonicalizePath (dsFile site)
   let uses f = case M.lookup f open of
         Just snap
-          | snapLoaded snap -> pure (Right (inSnapshot (filePathToUri f) snap))
+          | snapLoaded snap -> Right . (`inSnapshot` snap) <$> fileUri srv f
           | otherwise -> pure (unknownUses f)
         Nothing ->
           synchronous (upToDate srv project f) <&> \case
@@ -727,8 +738,9 @@ changedOnDisk :: Server -> [FilePath] -> Lsp ()
 changedOnDisk srv files = do
   canonical <- liftIO (Set.fromList . concat <$> mapM (\f -> (\c -> [f, c]) <$> canonicalizePath f) files)
   snaps <- liftIO (readTVarIO (srvSnapshots srv))
+  documents <- liftIO (readTVarIO (srvFiles srv))
   let library = any ((== ".agda-lib") . takeExtension) files
-      own u = maybe False (`Set.member` canonical) (uriToFilePath (fromNormalizedUri u))
+      own u = maybe False (`Set.member` canonical) (M.lookup u documents)
       changed = [u | u <- M.keys snaps, library || own u]
       importers = [u | (u, s) <- M.toList snaps, not (own u), not library, not (Set.disjoint canonical (snapImports s))]
   onLoad <- cfgOnLoad <$> getConfig
@@ -738,6 +750,19 @@ changedOnDisk srv files = do
   when library do
     opened <- liftIO (M.keys <$> readTVarIO (srvEdits srv))
     mapM_ (checkLibrary srv True) opened
+
+-- | The file of a document, by the path that Agda knows it by, in which links
+--   are resolved.
+documentFile :: MonadIO m => Server -> Uri -> m (Maybe FilePath)
+documentFile srv uri = liftIO do
+  opened <- M.lookup (toNormalizedUri uri) <$> readTVarIO (srvFiles srv)
+  maybe (traverse canonicalizePath (uriToFilePath uri)) (pure . Just) opened
+
+-- | The address of a file, which is the editor's own if it has the file open.
+fileUri :: MonadIO m => Server -> FilePath -> m Uri
+fileUri srv file = liftIO do
+  opened <- readTVarIO (srvFiles srv)
+  pure (maybe (filePathToUri file) fromNormalizedUri (listToMaybe [u | (u, f) <- M.toList opened, f == file]))
 
 libraryFile :: NormalizedUri -> Maybe FilePath
 libraryFile nuri = mfilter isLibraryFile (uriToFilePath (fromNormalizedUri nuri))
@@ -775,6 +800,7 @@ checkLibrary srv now nuri = forM_ (libraryFile nuri) \file -> do
 closed :: Server -> Uri -> Lsp ()
 closed srv uri = do
   let nuri = toNormalizedUri uri
+  file <- documentFile srv uri
   liftIO do
     running <- atomically (stateTVar (srvChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
     library <- atomically (stateTVar (srvLibraryChecks srv) \checks -> (M.lookup nuri checks, M.delete nuri checks))
@@ -787,16 +813,18 @@ closed srv uri = do
       modifyTVar' (srvGoalInfo srv) (M.delete nuri)
       modifyTVar' (srvGood srv) (M.delete nuri)
       modifyTVar' (srvEdits srv) (M.delete nuri)
+      modifyTVar' (srvFiles srv) (M.delete nuri)
       modifyTVar' (srvDeadlines srv) (M.delete nuri)
       modifyTVar' (srvProbes srv) (M.filterWithKey \(u, _, _) _ -> u /= nuri)
-    mapM_ (forget (srvSession srv)) (uriToFilePath uri)
+    mapM_ (forget (srvSession srv)) file
   publish uri Nothing []
 
 check :: Server -> NormalizedUri -> Lsp ()
 check srv nuri = do
   let uri = fromNormalizedUri nuri
   vf <- getVirtualFile nuri
-  forM_ ((,) <$> vf <*> uriToFilePath uri) \(f, file) -> do
+  own <- documentFile srv uri
+  forM_ ((,) <$> vf <*> own) \(f, file) -> do
     let text = virtualFileText f
         version = virtualFileVersion f
     previous <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
@@ -1011,7 +1039,7 @@ variableType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
 variableType srv uri s t = liftIO (boundType s t) >>= maybe (probeType srv uri s t) (pure . Just)
 
 probeType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
-probeType srv uri s t = case (uriToFilePath uri, tokDef t) of
+probeType srv uri s t = documentFile srv uri >>= \own -> case (own, tokDef t) of
   (Just file, Just site) -> do
     let name = sliceOffsets (snapText s) (tokFrom t) (tokTo t)
         uses = [u | u <- IM.elems (snapTokens s), tokDef u == Just site, not (tokHere u)]
@@ -1187,8 +1215,8 @@ siteLocation :: Server -> Maybe T.Text -> Bool -> DefSite -> Lsp (Maybe Location
 siteLocation srv qualified own site = case dsFile site of
   Nothing -> pure Nothing
   Just file -> do
-    let uri = filePathToUri file
-        nuri = toNormalizedUri uri
+    uri <- fileUri srv file
+    let nuri = toNormalizedUri uri
         at ti off = let p = offsetToPosition ti off in Location uri (Range p p)
     vf <- getVirtualFile nuri
     stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
@@ -1452,7 +1480,8 @@ data Ran = Ran (Either T.Text ()) [Response] [J.Value] (Maybe (Int, Int)) (M.Map
 runCommand :: Server -> Uri -> Maybe Position -> Request -> Lsp (Lsp J.Value)
 runCommand srv uri pos r = do
   let nuri = toNormalizedUri uri
-  case (lookupCommand (reqCommand r), uriToFilePath uri) of
+  own <- documentFile srv uri
+  case (lookupCommand (reqCommand r), own) of
     (Nothing, _) -> failure ("unknown command " <> reqCommand r)
     (_, Nothing) -> failure "this document is not a file"
     (Just spec, Just file) -> do
@@ -1677,7 +1706,8 @@ storedSnapshot srv uri = do
 goalDetails :: Server -> Uri -> Position -> Rewrite -> Lsp J.Value
 goalDetails srv uri pos rw = do
   snap <- storedSnapshot srv uri
-  case (snap, uriToFilePath uri) of
+  own <- documentFile srv uri
+  case (snap, own) of
     (Just s, Just file)
       | snapLoaded s || snapLastGood s
       , Just g <- goalAt s (positionToOffset (snapText s) pos) -> do

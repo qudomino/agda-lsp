@@ -570,6 +570,31 @@ tests root =
           assertBool (rendered goalType) ("ℕ" `isInfixOf` rendered goalType)
           assertBool (T.unpack refined) ("f n = suc {! !}" `T.isInfixOf` refined)
           assertBool (rendered after) ("ℕ" `isInfixOf` rendered after)
+    , testCase "a document opened through a linked folder has the same answers, at its own address" $ do
+        let folder = root </> "linked-target"
+            link = root </> "linked"
+        createDirectoryIfMissing True folder
+        writeFile (folder </> "linked.agda-lib") "name: linked\ninclude: .\n"
+        TIO.writeFile (folder </> "Linked.agda") "module Linked where\n\ndata N : Set where\n  z : N\n  s : N → N\n\nf : N → N\nf n = {! !}\n\ng : N → N\ng x = f x\n"
+        createDirectoryLink folder link
+        session link do
+          (doc, _) <- openChecked "Linked.agda"
+          found <- goals doc (Position 7 9)
+          variable <- getHover doc (Position 10 2)
+          definition <- getDefinitions doc (Position 10 6)
+          uses <- getReferences doc (Position 10 6) True
+          symbols <- getDocumentSymbols doc
+          rename doc (Position 10 6) "k"
+          renamed <- documentContents doc
+          liftIO do
+            assertEqual "goals" ["N"] (found ^.. key "goals" . values . key "type" . _String)
+            assertBool "the hover of a variable has its type" ("x : N" `T.isInfixOf` hoverText variable)
+            case definition of
+              InL (Definition (InR [l])) -> assertEqual "definition" (doc ^. L.uri) (l ^. L.uri)
+              other -> assertFailure (show other)
+            assertEqual "references" (replicate 3 (doc ^. L.uri)) (map (^. L.uri) uses)
+            assertEqual "outline" 3 (either length length symbols)
+            assertBool (T.unpack renamed) ("g x = k x" `T.isInfixOf` renamed)
     , testCase "semantic tokens cover the document" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         toks <- getSemanticTokens doc

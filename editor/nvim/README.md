@@ -95,7 +95,7 @@ These are the options of `setup` with their defaults:
   panel = {
     auto = true,            -- open and close the panel with the Agda windows
     position = "right",     -- or "bottom"
-    size = 0.38,            -- a fraction of the screen, or a number of columns or lines
+    size = 0.38,            -- a fraction of the screen, or a number of columns or lines, at most half of it
   },
   projectSettings = nil,    -- a function from a project's root to options for that project
 }

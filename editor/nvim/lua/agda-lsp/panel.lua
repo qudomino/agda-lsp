@@ -354,20 +354,74 @@ local function createBuffer()
   map({ "q" }, M.close, "close the goals panel")
 end
 
+local function onTheRight()
+  return config.options().panel.position ~= "bottom"
+end
+
+local function screen()
+  return onTheRight() and vim.o.columns or vim.o.lines
+end
+
+local function extentOf(win)
+  return onTheRight() and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
+end
+
+local function extentFor(size)
+  if size < 1 then return math.max(1, math.floor(screen() * size + 0.5)) end
+  return math.min(size, math.floor(screen() / 2))
+end
+
+local function sizeOfTab()
+  return vim.t.agdaPanel and vim.t.agdaPanel.size or config.options().panel.size
+end
+
+local function rememberSize(win, size)
+  local known = { size = size, extent = extentOf(win), screen = screen() }
+  vim.t.agdaPanel = known
+  return known
+end
+
+local function followScreen()
+  local win = windowIn()
+  if not win then return end
+  local known, size = vim.t.agdaPanel, sizeOfTab()
+  if not known then
+    rememberSize(win, size)
+    return
+  end
+  if known.screen == screen() then return end
+  if onTheRight() then
+    vim.api.nvim_win_set_width(win, extentFor(size))
+  else
+    vim.api.nvim_win_set_height(win, extentFor(size))
+  end
+  rememberSize(win, size)
+end
+
+local function onResized()
+  local win = windowIn()
+  if not win or not vim.list_contains(vim.v.event.windows, win) then return end
+  local known, extent = vim.t.agdaPanel or rememberSize(win, sizeOfTab()), extentOf(win)
+  local alone = vim.fn.winlayout()[1] == "leaf"
+  if known.screen == screen() and known.extent ~= extent and not alone then
+    rememberSize(win, known.size < 1 and extent / screen() or extent)
+  end
+  render()
+end
+
 function M.open()
   local tab = vim.api.nvim_get_current_tabpage()
   closedByUser[tab] = nil
   if windowIn() then return end
   if not buffer or not vim.api.nvim_buf_is_valid(buffer) then createBuffer() end
-  local options = config.options().panel
-  local right = options.position ~= "bottom"
-  local total = right and vim.o.columns or vim.o.lines
-  local size = options.size < 1 and math.floor(total * options.size) or options.size
+  local right = onTheRight()
+  local size = sizeOfTab()
+  local extent = extentFor(size)
   local win = vim.api.nvim_open_win(buffer, false, {
     split = right and "right" or "below",
     win = -1,
-    width = right and size or nil,
-    height = not right and size or nil,
+    width = right and extent or nil,
+    height = not right and extent or nil,
   })
   for name, value in pairs({
     number = false,
@@ -387,6 +441,7 @@ function M.open()
   }) do
     vim.api.nvim_set_option_value(name, value, { win = win, scope = "local" })
   end
+  rememberSize(win, size)
   render()
   M.refreshSoon()
 end
@@ -504,7 +559,8 @@ function M.start()
     end,
   })
   vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = quitWithLastWindow })
-  vim.api.nvim_create_autocmd("VimResized", { group = group, callback = function() M.refreshSoon() end })
+  vim.api.nvim_create_autocmd({ "VimResized", "TabEnter" }, { group = group, callback = followScreen })
+  vim.api.nvim_create_autocmd("WinResized", { group = group, callback = onResized })
 end
 
 return M

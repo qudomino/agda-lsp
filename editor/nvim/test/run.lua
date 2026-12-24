@@ -443,6 +443,135 @@ test("the panel closes with the last Agda window and returns, unless closed by h
   end)
 end)
 
+local function withPanel(panel, body)
+  withChild({ panel = panel }, function(child)
+    child:lua([[
+      require("agda-lsp.client").attach = function() end
+      vim.o.columns, vim.o.lines = 200, 50
+    ]])
+    child:edit("Goals.agda")
+    child:waitFor("the panel", function() return child:panelSize() end)
+    local function size(dimension, expected, what)
+      child:waitFor(("%s: %d"):format(what, expected), function() return child:panelSize()[dimension] == expected end, 2000)
+    end
+    body(child, {
+      width = function(expected, what) size(1, expected, what) end,
+      height = function(expected, what) size(2, expected, what) end,
+      screen = function(option, value) child:lua("vim.o[...] = select(2, ...)", option, value) end,
+      byHand = function(command)
+        child:lua([[
+          local command = ...
+          for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+            if vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "agda-goals" then
+              vim.api.nvim_win_call(win, function() vim.cmd(command) end)
+            end
+          end
+        ]], command)
+        child:keys("<Ignore>")
+        vim.wait(100)
+      end,
+    })
+  end)
+end
+
+test("the panel on the right keeps its fraction of the screen, or the one it is given by hand", function()
+  withPanel({ size = 0.25 }, function(_, panel)
+    panel.width(50, "at first")
+    panel.screen("columns", 120)
+    panel.width(30, "on a narrower screen")
+    panel.screen("columns", 240)
+    panel.width(60, "on a wider screen")
+    panel.byHand("vertical resize 120")
+    panel.screen("columns", 160)
+    panel.width(80, "after a resize by hand")
+    panel.screen("columns", 200)
+    panel.width(100, "and another change of the screen")
+  end)
+end)
+
+test("the panel at the bottom keeps its fraction of the screen, or the one it is given by hand", function()
+  withPanel({ size = 0.4, position = "bottom" }, function(_, panel)
+    panel.height(20, "at first")
+    panel.screen("lines", 30)
+    panel.height(12, "on a lower screen")
+    panel.screen("lines", 60)
+    panel.height(24, "on a higher screen")
+    panel.byHand("resize 15")
+    panel.screen("lines", 40)
+    panel.height(10, "after a resize by hand")
+  end)
+end)
+
+test("a panel of a number of columns keeps it, up to half of the screen", function()
+  withPanel({ size = 70 }, function(_, panel)
+    panel.width(70, "at first")
+    panel.screen("columns", 160)
+    panel.width(70, "on a narrower screen")
+    panel.screen("columns", 100)
+    panel.width(50, "on a screen of less than twice its width")
+    panel.screen("columns", 200)
+    panel.width(70, "on a wide screen again")
+    panel.byHand("vertical resize 40")
+    panel.screen("columns", 160)
+    panel.width(40, "after a resize by hand")
+  end)
+end)
+
+test("a panel that is opened again has the size that it had, for the screen as it is", function()
+  withPanel({ size = 0.25 }, function(child, panel)
+    local function toggle()
+      local shown = child:panelSize() ~= nil
+      child:lua([[require("agda-lsp").run("panel")]])
+      child:waitFor("the panel to open or close", function() return (child:panelSize() ~= nil) ~= shown end)
+    end
+    toggle()
+    panel.screen("columns", 120)
+    toggle()
+    panel.width(30, "opened again on a narrower screen")
+    panel.byHand("vertical resize 60")
+    toggle()
+    toggle()
+    panel.width(60, "opened again after a resize by hand")
+    toggle()
+    panel.screen("columns", 200)
+    toggle()
+    panel.width(100, "opened again after both")
+  end)
+end)
+
+test("the panel of each tab page has a size of its own, which follows the screen", function()
+  withPanel({ size = 0.25 }, function(child, panel)
+    child:lua("vim.cmd('tab split')")
+    child:waitFor("the panel of the second tab page", function() return child:panelSize() end)
+    panel.width(50, "the second tab page at first")
+    panel.screen("columns", 120)
+    panel.width(30, "the second tab page on a narrower screen")
+    child:lua("vim.cmd('tabprevious')")
+    panel.width(30, "the first tab page on a narrower screen")
+    panel.byHand("vertical resize 60")
+    child:lua("vim.cmd('tabnext')")
+    panel.width(30, "the second tab page after a resize of the first by hand")
+    panel.screen("columns", 200)
+    panel.width(50, "the second tab page on a wider screen")
+    child:lua("vim.cmd('tabprevious')")
+    panel.width(100, "the first tab page on a wider screen")
+  end)
+end)
+
+test("a panel that is moved to a tab page of its own follows the screen", function()
+  withPanel({ size = 0.25 }, function(child, panel)
+    child:lua([[
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.wo[win].winfixwidth then vim.api.nvim_set_current_win(win) end
+      end
+      vim.cmd("wincmd T")
+    ]])
+    panel.width(200, "alone in its tab page")
+    panel.screen("columns", 120)
+    panel.width(120, "alone on a narrower screen")
+  end)
+end)
+
 test("restarting the server attaches the open files again", function()
   withChild(nil, function(child)
     child:edit("Goals.agda")

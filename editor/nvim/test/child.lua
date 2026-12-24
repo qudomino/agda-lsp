@@ -62,6 +62,17 @@ function M:panel()
   ]])
 end
 
+function M:panelSize()
+  local size = self:lua([[
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "agda-goals" then
+        return { vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win) }
+      end
+    end
+  ]])
+  return size ~= vim.NIL and size or nil
+end
+
 function M:cursorOn(needle, extra)
   self:lua([[
     local needle, extra = ...

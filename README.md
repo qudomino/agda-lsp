@@ -95,6 +95,8 @@ with the [requests listed in the design](docs/DESIGN.md#the-protocol).
   changes in another.
 - Rename does not work for operators. A name that other modules can use cannot be
   renamed while any module of the project has errors.
+- Renaming a module or a record does not change its name in front of a dot, as in
+  `Pair.left`, and renaming a hidden argument does not change `{n = 1}`.
 - References leave out modules that have errors and are not open.
 - Two commands of the Emacs mode are missing: running a backend's interactive
   command (`C-c C-i`), and removing the goals and highlighting (`C-c C-x C-d`).

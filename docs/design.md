@@ -111,14 +111,15 @@ checks the open documents that import it again.
 
 ## Snapshots
 
-A snapshot is evaluated data, with two exceptions that are computed when a hover
-or completion first needs them:
+A snapshot is evaluated data, except for what is computed when a request first
+needs it, in a copy of the state that the check ended in:
 
-- `snapBoundTypes` prints the types of variables, of which a large module has
-  thousands. It keeps the state that the check ended in, and `snapMoved` converts
-  positions between the checked text and the current one. A variable of a lambda
-  or `let` without a goal in its scope is not in that state, so `probeType` checks
-  the file again with a hole in its place.
+- `niType` and `symType` print the types of names and of the entries in the
+  outline. They are a `Later`, whose positions are those of the checked text, so
+  `nameType` moves them to the current one.
+- `snapBoundTypes` prints the types of variables. A variable of a lambda or `let`
+  without a goal in its scope is not in the state after the check, so `probeType`
+  checks the file again with a hole in its place.
 - `snapScopes` runs Agda's scope checker again, since Agda does not keep the scopes
   inside a module. `scopeAt` chooses the scope for a position, and uses the layout
   of the current text to find the block that a new line belongs to.

@@ -25,8 +25,8 @@ data Cost = Cost {starting, opening, editing, hovering, completing :: Integer}
 expected :: M.Map String Cost
 expected =
   M.fromList
-    [ ("2.8.0", Cost {starting = 1_750_000, opening = 1_014_500_000, editing = 707_000_000, hovering = 35_000_000, completing = 76_400_000})
-    , ("2.9.0", Cost {starting = 1_750_000, opening = 694_600_000, editing = 531_600_000, hovering = 41_000_000, completing = 52_400_000})
+    [ ("2.8.0", Cost {starting = 1_750_000, opening = 805_900_000, editing = 496_600_000, hovering = 35_000_000, completing = 76_400_000})
+    , ("2.9.0", Cost {starting = 1_750_000, opening = 462_400_000, editing = 299_000_000, hovering = 41_000_000, completing = 52_400_000})
     ]
 
 -- | How far a figure may exceed the expected one, besides 5%. While the server

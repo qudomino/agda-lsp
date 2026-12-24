@@ -191,14 +191,9 @@ handlers srv =
           Nothing -> respond (Right (InR Null))
           Just s -> do
             let off = positionToOffset (snapText s) (p ^. L.position)
-            case tokenAt s off of
-              Just t
-                | tokAspect t == Just (Asp.Name (Just Asp.Bound) False) || tokAspect t == Just (Asp.Name (Just Asp.Bound) True)
-                , Nothing <- goalAt s off ->
-                    inBackground do
-                      ty <- variableType srv uri s t
-                      respond (Right (maybe (InR Null) InL (hoverAt s ty off)))
-              _ -> respond (Right (maybe (InR Null) InL (hoverAt s Nothing off)))
+            inBackground do
+              ty <- typeUnder srv uri s off
+              respond (Right (maybe (InR Null) InL (hoverAt s ty off)))
     , requestHandler SMethod_TextDocumentDefinition \req respond -> do
         let p = req ^. L.params
         onLibrary srv (p ^. L.textDocument . L.uri) (\args _ ti -> liftIO (libraryDefinition args ti (p ^. L.position)) >>= respond . Right . InL . Definition . InR) $ fromSnapshot srv (p ^. L.textDocument . L.uri) \found -> do
@@ -239,7 +234,7 @@ handlers srv =
             _ -> respond (Right (InL []))
     , requestHandler SMethod_TextDocumentDocumentSymbol \req respond ->
         fromSnapshot srv (req ^. L.params . L.textDocument . L.uri) \found ->
-          respond . Right . InR . InL $ maybe [] (\s -> map (documentSymbol s) (snapSymbols s)) found
+          inBackground (liftIO (maybe (pure []) (\s -> mapM (documentSymbol s) (snapSymbols s)) found) >>= respond . Right . InR . InL)
     , requestHandler SMethod_TextDocumentCompletion \req respond -> do
         let p = req ^. L.params
             uri = p ^. L.textDocument . L.uri
@@ -398,7 +393,9 @@ handlers srv =
             let known = [n | s <- M.elems snaps, (DefSite dm _ dp, n) <- M.toList (snapNames s), dm == m, dp == off]
             own <- documentFile srv uri
             case (known, own) of
-              (n : _, _) -> respond (Right (J.object ["name" .= niQualified n, "type" .= printedText (niType n), "kind" .= niKind n]))
+              (n : _, _) -> do
+                ty <- liftIO (now (niType n))
+                respond (Right (J.object ["name" .= niQualified n, "type" .= printedText ty, "kind" .= niKind n]))
               ([], Just file) -> do
                 found <- liftIO (latest srv "name" (synchronous (inDocument (srvSession srv) file (lift (nameAt (srvSites srv) m off)))))
                 respond (Right (either (\(_ :: SomeException) -> J.Null) (fromMaybe J.Null) (fromMaybe (Right Nothing) found)))
@@ -410,14 +407,9 @@ handlers srv =
             Nothing -> respond (Right J.Null)
             Just s -> do
               let off = positionToOffset (snapText s) pos
-              case tokenAt s off of
-                Just t
-                  | tokAspect t `elem` [Just (Asp.Name (Just Asp.Bound) False), Just (Asp.Name (Just Asp.Bound) True)]
-                  , Nothing <- goalAt s off ->
-                      inBackground do
-                        ty <- variableType srv uri s t
-                        respond (Right (richHover s ty off))
-                _ -> respond (Right (richHover s Nothing off))
+              inBackground do
+                ty <- typeUnder srv uri s off
+                respond (Right (richHover s ty off))
     , requestHandler (SMethod_CustomMethod (Proxy :: Proxy "agda/location")) \req respond ->
         case J.parseEither (J.withObject "agda/location" \o -> (,,,) <$> o J..: "uri" <*> o J..: "file" <*> o J..: "module" <*> o J..: "offset") (req ^. L.params) of
           Left err -> respond (Left (TResponseError (InR ErrorCodes_InvalidParams) (T.pack err) Nothing))
@@ -1035,6 +1027,15 @@ inBackground act = do
   env <- getLspEnv
   void (liftIO (forkIO (runLspT env act)))
 
+-- | The type of the name at an offset, outside the goals.
+typeUnder :: Server -> Uri -> Snapshot -> Int -> Lsp (Maybe Printed)
+typeUnder srv uri s off = case tokenAt s off of
+  Just t | Nothing <- goalAt s off -> case (tokDef t >>= (`M.lookup` snapNames s), tokAspect t) of
+    (Just n, _) -> Just <$> liftIO (nameType s n)
+    (Nothing, Just (Asp.Name (Just Asp.Bound) _)) -> variableType srv uri s t
+    _ -> pure Nothing
+  _ -> pure Nothing
+
 variableType :: Server -> Uri -> Snapshot -> Token -> Lsp (Maybe Printed)
 variableType srv uri s t = liftIO (boundType s t) >>= maybe (probeType srv uri s t) (pure . Just)
 
@@ -1080,7 +1081,7 @@ data Part = Code [Piece] | Rows [[[Piece]]] | Prose T.Text
 data Piece = Plain T.Text | Typed Printed | Named (Maybe Asp.Aspect) (Maybe (FilePath, Int, T.Text)) T.Text
 
 hoverParts :: Snapshot -> Maybe Printed -> Int -> Maybe (Range, [Part])
-hoverParts s variable off = case goalAt s off of
+hoverParts s ty off = case goalAt s off of
   Just g ->
     Just
       ( rangeOfOffsets (snapText s) (goalFrom g) (goalTo g)
@@ -1102,10 +1103,10 @@ hoverParts s variable off = case goalAt s off of
             file <- known <|> dsFile site
             Just (file, dsPos site, dsModule site)
           nameText = case tokDef t >>= (`M.lookup` snapNames s) of
-            Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (niType n)], Prose ("*" <> niKind n <> "*")]
+            Just n -> [Code [Named (tokAspect t) (linked (niFile n)) (niQualified n), Plain " : ", Typed (fromMaybe (Printed "" []) ty)], Prose ("*" <> niKind n <> "*")]
             Nothing -> case tokAspect t of
               Just (Asp.Name (Just Asp.Bound) _)
-                | Just ty <- variable -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed ty], Prose "*bound variable*"]
+                | Just bound <- ty -> [Code [Named (tokAspect t) (linked Nothing) name, Plain " : ", Typed bound], Prose "*bound variable*"]
               Just (Asp.Name (Just k) _) -> [Prose ("*" <> nameKindLabel k <> "*")]
               Just Asp.Keyword | "{-#" `T.isSuffixOf` T.stripEnd (sliceOffsets (snapText s) 1 (tokFrom t)) -> [Prose "*pragma*"]
               aspect -> [Prose ("*" <> label <> "*") | Just label <- [aspect >>= aspectLabel]]
@@ -1126,8 +1127,8 @@ metaParts = \case
       typed = filter metaTyped metas
 
 hoverAt :: Snapshot -> Maybe Printed -> Int -> Maybe Hover
-hoverAt s variable off = do
-  (range, parts) <- hoverParts s variable off
+hoverAt s ty off = do
+  (range, parts) <- hoverParts s ty off
   let markdown = \case
         Prose t -> t
         Code pieces -> code (T.concat (map pieceText pieces))
@@ -1145,7 +1146,7 @@ hoverAt s variable off = do
   Just (Hover (InL (MarkupContent MarkupKind_Markdown (T.intercalate "\n\n" (map markdown parts)))) (Just range))
 
 richHover :: Snapshot -> Maybe Printed -> Int -> J.Value
-richHover s variable off = case hoverParts s variable off of
+richHover s ty off = case hoverParts s ty off of
   Nothing -> J.Null
   Just (range, parts) ->
     J.object
@@ -1264,17 +1265,21 @@ usedOnlyHere s t site = isJust (definedAt site (snapText s) (snapTokens s)) && (
       Just (Asp.Name (Just Asp.Bound) _) -> True
       _ -> False
 
-documentSymbol :: Snapshot -> Symbol -> DocumentSymbol
-documentSymbol s sym =
-  DocumentSymbol
-    (symName sym)
-    (if T.null (symType sym) then Nothing else Just (symType sym))
-    (symbolKind (symKind sym))
-    Nothing
-    Nothing
-    r
-    r
-    (if null (symChildren sym) then Nothing else Just (map (documentSymbol s) (symChildren sym)))
+documentSymbol :: Snapshot -> Symbol -> IO DocumentSymbol
+documentSymbol s sym = do
+  ty <- now (symType sym)
+  children <- mapM (documentSymbol s) (symChildren sym)
+  pure
+    ( DocumentSymbol
+        (symName sym)
+        (if T.null ty then Nothing else Just ty)
+        (symbolKind (symKind sym))
+        Nothing
+        Nothing
+        r
+        r
+        (if null children then Nothing else Just children)
+    )
   where
     r = rangeOfOffsets (snapText s) (symFrom sym) (symTo sym)
 

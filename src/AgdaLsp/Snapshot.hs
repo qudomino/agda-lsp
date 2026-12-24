@@ -21,6 +21,8 @@ module AgdaLsp.Snapshot
   , tokenAt
   , goalAt
   , boundType
+  , nameType
+  , Later (..)
   , LocalVariables (..)
   , scopeBefore
   , variablesAt
@@ -119,11 +121,18 @@ data Printed = Printed {printedText :: T.Text, printedSegments :: [Segment]}
   deriving stock (Generic)
   deriving anyclass (NFData)
 
+-- | A result that is computed when it is first asked for. It does not follow
+--   edits: its positions are those of the checked text.
+newtype Later a = Later {now :: IO a}
+
+instance NFData (Later a) where
+  rnf Later {} = ()
+
 data NameInfo = NameInfo
   { niName :: T.Text
   , niQualified :: T.Text
   , niKind :: T.Text
-  , niType :: Printed
+  , niType :: Later Printed
   , niFile :: Maybe FilePath
   }
   deriving stock (Generic)
@@ -174,7 +183,7 @@ data Fix = Fix
 data Symbol = Symbol
   { symName :: T.Text
   , symKind :: T.Text
-  , symType :: T.Text
+  , symType :: Later T.Text
   , symFrom :: Int
   , symTo :: Int
   , symChildren :: [Symbol]
@@ -234,7 +243,7 @@ remapSnapshotWith moveSpan move version text s =
     { snapVersion = version
     , snapText = indexText text
     , snapTokens = IM.fromList [(tokFrom t', t') | t <- IM.elems (snapTokens s), Just t' <- [token t]]
-    , snapNames = M.fromList [(site d, n {niType = printed (niType n)}) | (d, n) <- M.toList (snapNames s)]
+    , snapNames = M.mapKeys site (snapNames s)
     , snapGoals =
         [ g {goalFrom = a, goalTo = b, goalType = printed (goalType g), goalContext' = [(x, printed ty) | (x, ty) <- goalContext' g], goalSites = [(p, printed ty) | (at, ty) <- goalSites g, Just p <- [moveStart move at]]}
         | g <- snapGoals s
@@ -317,6 +326,9 @@ boundType s t = case tokDef t of
     | Just ty <- M.lookup (dsPos site) (snapInGoals s) -> pure (Just ty)
     | Just checked <- moveStartBack (snapMoved s) (dsPos site) -> fmap (movePrinted (snapFile s) (snapMoved s)) <$> typeAtChecked s checked
   _ -> pure Nothing
+
+nameType :: Snapshot -> NameInfo -> IO Printed
+nameType s n = movePrinted (snapFile s) (snapMoved s) <$> now (niType n)
 
 typeAtChecked :: Snapshot -> Int -> IO (Maybe Printed)
 typeAtChecked s site = maybe (pure Nothing) (`typeBoundAt` site) (snapBoundTypes s)
@@ -465,6 +477,9 @@ newCheckedScopes src = do
 computedIn :: NFData a => TCState -> a -> TCM a -> IO a
 computedIn st failed act = either (const failed) id <$> synchronous (evaluate . force =<< inCopyOf st act)
 
+later :: NFData a => TCState -> a -> TCM a -> TCM (Later a)
+later st failed act = liftIO (Later . ($ ()) <$> remembering (\() -> computedIn st failed act))
+
 newBoundTypes :: Record -> FilePath -> [Definition] -> [Section] -> [Clause] -> TCM BoundTypes
 newBoundTypes record file defs sections clauses = do
   checked <- getTC
@@ -572,11 +587,12 @@ renamedNames record scope unresolved = do
         st <- P.rStart r
         Just (f, fromIntegral (P.posPos st))
       bySite = M.fromList [(site, a) | as <- M.elems (nsNames (everythingInScope scope)), a <- F.toList as, Just site <- [bindingSite a]]
+  checked <- getTC
   found <- forM (Set.toList unresolved) \site -> case (`M.lookup` bySite) . (,dsPos site) =<< dsFile site of
     Just a ->
       ( do
           d <- getConstInfo (anameName a)
-          ty <- record =<< prettyTCM (defType d)
+          ty <- later checked (Printed "" []) (record =<< prettyTCM (defType d))
           pure (Just (site, NameInfo (T.pack (prettyShow (A.qnameName (anameName a)))) (T.pack (prettyShow (anameName a))) (kindOf (theDef d)) ty Nothing))
       )
         `catchError` \_ -> pure Nothing
@@ -806,8 +822,9 @@ nameInfos record index modules own wanted = do
   let wantedSites = Set.map (\d -> (dsModule d, dsPos d)) wanted
       fromOwn = [(site, q, d) | (q, d) <- own, Just site <- [siteOf q], Set.member site wantedSites]
   found <- definitionsAt index wantedSites
+  checked <- getTC
   fmap M.fromList . forM (M.elems (M.fromList [(site, (site, q, d)) | (site, q, d) <- found <> fromOwn])) $ \((m, pos), q, d) -> do
-    ty <- (record =<< prettyTCM (defType d)) `catchError` \_ -> pure (Printed "" [])
+    ty <- later checked (Printed "" []) (record =<< prettyTCM (defType d))
     pure (DefSite m (M.lookup m modules) pos, NameInfo (T.pack (prettyShow (A.qnameName q))) (T.pack (prettyShow q)) (kindOf (theDef d)) ty (fileOf (A.nameBindingSite (A.qnameName q))))
 
 isField :: Defn -> Bool
@@ -834,10 +851,11 @@ data Place = AtTop | Under A.QName | InModule A.ModuleName
 
 documentSymbols :: FilePath -> TextIndex -> A.ModuleName -> [(A.QName, Definition)] -> TCM [Symbol]
 documentSymbols file ti top defs = do
+  checked <- getTC
   own <- fmap catMaybes . forM defs $ \(q, d) -> case offsetsIn file (A.nameBindingSite (A.qnameName q)) of
     Just (from, to)
       | sliceOffsets ti from to == T.pack (prettyShow (A.nameConcrete (A.qnameName q))) -> do
-          ty <- (T.pack . render <$> prettyTCM (defType d)) `catchError` \_ -> pure ""
+          ty <- later checked "" (T.pack . render <$> prettyTCM (defType d))
           pure (Just (q, d, Symbol (T.pack (prettyShow (A.qnameName q))) (kindOf (theDef d)) ty from to []))
     _ -> pure Nothing
   let defined = Set.fromList [q | (q, _, _) <- own]
@@ -873,7 +891,7 @@ documentSymbols file ti top defs = do
       symbolsAt p =
         sortOn'
           ( [s {symChildren = symbolsAt (Under q)} | (q, s) <- M.findWithDefault [] p placed]
-              <> [ Symbol (T.pack (prettyShow (last (A.mnameToList m)))) "module" "" (minimum (map symFrom kids)) (maximum (map symTo kids)) kids
+              <> [ Symbol (T.pack (prettyShow (last (A.mnameToList m)))) "module" (Later (pure "")) (minimum (map symFrom kids)) (maximum (map symTo kids)) kids
                  | m <- M.findWithDefault [] p modulesAt
                  , let kids = symbolsAt (InModule m)
                  , not (null kids)

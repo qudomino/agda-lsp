@@ -64,7 +64,6 @@ instance NFData Scopes where
 --   ended in, since Agda does not keep the scopes in between.
 scopesOf :: Source -> TCM Scopes
 scopesOf src = do
-  setInteractionOutputCallback (const (pure ()))
   setScope emptyScopeInfo
   top <- localTC (set eCurrentPath (Just (srcFileId (srcOrigin src)))) $
     concreteToAbstract_ (TopLevel (srcOrigin src) (srcModuleName src) parsed)

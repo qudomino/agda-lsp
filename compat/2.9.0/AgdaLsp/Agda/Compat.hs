@@ -9,6 +9,7 @@ module AgdaLsp.Agda.Compat
   , aspectLabel
   , warningNameString
   , TCStateRef
+  , copyTCState
   , newTCStateRef
   , readTCStateRef
   , writeTCStateRef
@@ -40,7 +41,7 @@ import Agda.Interaction.Command (CommandM)
 import Agda.Interaction.EmacsTop (prettyInferredType, prettyInfoError, prettyNormalForm)
 import Agda.Interaction.Highlighting.Precise (HighlightingInfo)
 import Agda.Interaction.Response (Response, Response_boot (..))
-import Agda.TypeChecking.Monad (Backend, ModuleToSourceId, TCM, lensBackends, lensModuleToSourceId, setSession, useSession)
+import Agda.TypeChecking.Monad (Backend, ModuleToSourceId, SessionState, TCM, lensBackends, lensModuleToSourceId, lensPersistentSession, lensPersistentState, setSession, useSession)
 import Agda.Utils.FileName (AbsolutePath)
 import Agda.Utils.DocTree (treeToTextNoAnn)
 import Data.Foldable (fold)
@@ -59,7 +60,8 @@ import Agda.Interaction.Options (CommandLineOptions, optMdOnlyAgdaBlocks)
 import Agda.Syntax.Abstract qualified as A
 import Agda.Syntax.Concrete qualified as C
 import Agda.Syntax.Concrete.Attribute (Attributes)
-import Agda.Utils.Lens ((^.))
+import Agda.Utils.Atomic (Atomic, newAtomic, readAtomic)
+import Agda.Utils.Lens (Lens', set, (^.))
 import Agda.Syntax.Parser (PM, moduleParser, parseFile, tokensParser)
 import Agda.Syntax.Parser.Tokens (Token)
 import Agda.Syntax.Common (FileType)
@@ -124,6 +126,15 @@ constraintsCommand :: Rewrite -> Interaction
 constraintsCommand = IB.Cmd_constraints
 
 type TCStateRef = Strict.IORef TCState
+
+-- | A reference to a copy of a state that shares nothing mutable with it.
+copyTCState :: TCState -> IO TCStateRef
+copyTCState st = do
+  session <- newAtomic =<< readAtomic (st ^. shared)
+  newTCStateRef (set shared session st)
+  where
+    shared :: Lens' TCState (Atomic SessionState)
+    shared = lensPersistentState . lensPersistentSession
 
 newTCStateRef :: TCState -> IO TCStateRef
 newTCStateRef = Strict.newIORef

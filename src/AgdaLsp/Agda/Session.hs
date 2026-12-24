@@ -20,7 +20,7 @@ module AgdaLsp.Agda.Session
   , importModule
   ) where
 
-import AgdaLsp.Agda.Compat (TCStateRef, currentHighlighting, newTCStateRef, readTCStateRef, writeTCStateRef, getBackends, mdOnlyAgdaBlocks, parseModule, runningInfoText, setBackends, setCurrentFilePath)
+import AgdaLsp.Agda.Compat (TCStateRef, copyTCState, currentHighlighting, newTCStateRef, readTCStateRef, writeTCStateRef, getBackends, mdOnlyAgdaBlocks, parseModule, runningInfoText, setBackends, setCurrentFilePath)
 import Agda.Utils.Lens (over, set, (^.))
 import Agda.Compiler.Backend (parseBackendOptions)
 import Agda.Compiler.Builtin (builtinBackends)
@@ -159,11 +159,12 @@ withAgda s act = withMVar (sesLock s) \_ -> do
     writeTCStateRef (sesTC s) (set lensPersistentState (after ^. lensPersistentState) before)
 
 -- | Runs Agda work in a copy of a state, without the session's lock, so that
---   it does not wait for a check. What the work does to the state is dropped.
+--   it does not wait for a check. What the work does to the state is dropped,
+--   and so are its messages.
 inCopyOf :: TCState -> TCM a -> IO a
 inCopyOf st act = do
-  ref <- newTCStateRef st
-  unTCM act ref environment
+  ref <- copyTCState st
+  unTCM (setInteractionOutputCallback (const (pure ())) >> act) ref environment
 
 -- | Runs an action and catches its exceptions, but not one thrown to cancel it.
 synchronous :: IO a -> IO (Either SomeException a)

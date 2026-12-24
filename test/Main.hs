@@ -555,6 +555,21 @@ tests root =
         items <- getCompletions doc (Position 5 12)
         let labels = map (^. L.label) items
         liftIO $ forM_ ["data", "suc", "double", "_+_"] \l -> assertBool (T.unpack l) (l `elem` labels)
+    , testCase "commands and goals still have their answers after a completion" $ session root do
+        liftIO (TIO.writeFile (root </> "AfterCompletion.agda") "module AfterCompletion where\n\nopen import Nat\n\nf : ℕ → ℕ\nf n = {! suc !}\n")
+        (doc, _) <- openChecked "AfterCompletion.agda"
+        items <- getCompletions doc (Position 5 11)
+        goalType <- run doc (Position 5 9) "goalType" []
+        _ <- run doc (Position 5 9) "refine" []
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        _ <- skipManyTill anyMessage (customNotification (Proxy :: Proxy "agda/checked"))
+        refined <- documentContents doc
+        after <- goals doc (Position 0 0)
+        liftIO do
+          assertBool "the completion offers suc" ("suc" `elem` map (^. L.label) items)
+          assertBool (rendered goalType) ("ℕ" `isInfixOf` rendered goalType)
+          assertBool (T.unpack refined) ("f n = suc {! !}" `T.isInfixOf` refined)
+          assertBool (rendered after) ("ℕ" `isInfixOf` rendered after)
     , testCase "semantic tokens cover the document" $ session root do
         (doc, _) <- openChecked "Nat.agda"
         toks <- getSemanticTokens doc

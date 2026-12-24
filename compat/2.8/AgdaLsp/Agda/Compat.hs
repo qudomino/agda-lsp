@@ -9,6 +9,7 @@ module AgdaLsp.Agda.Compat
   , aspectLabel
   , warningNameString
   , TCStateRef
+  , copyTCState
   , newTCStateRef
   , readTCStateRef
   , writeTCStateRef
@@ -135,6 +136,10 @@ constraintsCommand :: Rewrite -> Interaction
 constraintsCommand _ = IB.Cmd_constraints
 
 type TCStateRef = IORef TCState
+
+-- | A reference to a copy of a state that shares nothing mutable with it.
+copyTCState :: TCState -> IO TCStateRef
+copyTCState = newTCStateRef
 
 newTCStateRef :: TCState -> IO TCStateRef
 newTCStateRef = newIORef

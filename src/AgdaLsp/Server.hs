@@ -1492,7 +1492,7 @@ runCommand srv uri pos r = do
                           e <- M.lookup nuri <$> readTVar (srvEdits srv)
                           unless (maybe True ((> snapVersion s) . edVersion) e) retry
                         void (schedule srv False nuri)
-                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "name" .= reqCommand r, "goal" .= (goalId <$> goal), "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
+                      display (J.object (["kind" .= ("Responses" :: T.Text), "command" .= csTitle spec, "name" .= reqCommand r, "goal" .= (goalId <$> goal), "version" .= snapVersion s, "responses" .= encoded, "edited" .= applied] <> [Key.fromText k .= v | (k, v) <- modeOf r]))
   where
     lookupGoal s n = case [g | g <- snapGoals s, goalId g == n] of
       g : _ -> Just g
@@ -1502,7 +1502,10 @@ runCommand srv uri pos r = do
       sendNotification (SMethod_CustomMethod (Proxy :: Proxy "agda/display")) (J.object ["uri" .= uri, "display" .= v])
       pure v
     failure :: T.Text -> Lsp (Lsp J.Value)
-    failure msg = pure (display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg]))
+    failure msg = pure do
+      snap <- storedSnapshot srv uri
+      let goal = goalId <$> (snap >>= \s -> pos >>= goalAt s . positionToOffset (snapText s))
+      display (J.object ["kind" .= ("Failure" :: T.Text), "message" .= msg, "goal" .= goal])
 
 applyEdits :: Uri -> Int32 -> TextIndex -> T.Text -> [Edit] -> (Bool -> Lsp ()) -> Lsp ()
 applyEdits uri version ti label edits done =
@@ -1621,14 +1624,19 @@ goalsResult found info pos (checking, outdated) = case found of
              ]
       ]
 
-goalDetails :: Server -> Uri -> Position -> Rewrite -> Lsp J.Value
-goalDetails srv uri pos rw = do
+-- | The snapshot of the last check of a document, moved onto its current text.
+storedSnapshot :: Server -> Uri -> Lsp (Maybe Snapshot)
+storedSnapshot srv uri = do
   let nuri = toNormalizedUri uri
   stored <- liftIO (M.lookup nuri <$> readTVarIO (srvSnapshots srv))
   vf <- getVirtualFile nuri
-  snap <- forM stored \s -> case vf of
+  forM stored \s -> case vf of
     Just f | snapVersion s < virtualFileVersion f -> liftIO (movedTo srv nuri (virtualFileVersion f) (virtualFileText f) s)
     _ -> pure s
+
+goalDetails :: Server -> Uri -> Position -> Rewrite -> Lsp J.Value
+goalDetails srv uri pos rw = do
+  snap <- storedSnapshot srv uri
   case (snap, uriToFilePath uri) of
     (Just s, Just file)
       | snapLoaded s || snapLastGood s

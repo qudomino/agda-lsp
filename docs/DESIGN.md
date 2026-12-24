@@ -205,7 +205,7 @@ The names for `command` are in `Commands.hs`, and `flag` stands for the prefix
 |---|---|
 | `agda/checked` | a check of `uri` at `version` has ended, and whether it succeeded (`loaded`) |
 | `agda/progress` | a `message` of Agda during a check, or `done` when it ends |
-| `agda/display` | what a command displays: Agda's own JSON, with the printed text added as `rendered` |
+| `agda/display` | what a command displays: Agda's own JSON, with the printed text added as `rendered`, the `goal` of the command and the `version` of the text that it ran on |
 
 Printed text comes in *segments*. The `type` and `modifiers` of a segment are
 those of semantic tokens, and its `definition` can be passed to `agda/location`

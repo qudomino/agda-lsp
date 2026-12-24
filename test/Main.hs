@@ -1823,6 +1823,18 @@ tests root =
         (doc, _) <- openChecked "Goals.agda"
         out <- run doc (Position 0 0) "give" []
         liftIO $ assertBool (show out) ("no goal here" `isInfixOf` rendered out)
+        liftIO $ assertEqual "the goal" (Just J.Null) (out ^? key "goal")
+    , testCase "what a command displays names its goal, and a result the version of the text" $ session root do
+        (doc, _) <- openChecked "Goals.agda"
+        text <- documentContents doc
+        failed <- run doc (positionOf "{! m + zero !}" text) "nonsense" []
+        (other, _) <- openChecked "Slow.agda"
+        changeDoc other [TextDocumentContentChangeEvent (InL (TextDocumentContentChangePartial (Range (Position 1 0) (Position 1 0)) Nothing "\n"))]
+        VersionedTextDocumentIdentifier _ version <- getVersionedDoc other
+        result <- run other (Position 0 0) "computeToplevel" ["expr" .= ("here" :: T.Text)]
+        liftIO do
+          assertEqual (rendered failed) (Just 2, Just "Failure") (failed ^? key "goal" . _Integer, failed ^? key "kind" . _String)
+          assertEqual (rendered result) (Just (fromIntegral version)) (result ^? key "version" . _Integer)
     , testCase "rapid edits leave the diagnostics of the last text" $ session root do
         liftIO (TIO.writeFile (root </> "Rapid.agda") "module Rapid where\n\nopen import Nat\n\nx : ℕ\nx = zero\n")
         (doc, _) <- openChecked "Rapid.agda"

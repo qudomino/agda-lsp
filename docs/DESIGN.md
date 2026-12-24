@@ -6,16 +6,24 @@ which files a typical change touches.
 
 ## Overview
 
-```
- editor                                      server (agda-lsp)
-+-----------------------------+             +--------------------------------------+
-| LSP client                  |  LSP over   | request handlers  (Server.hs)        |
-|   diagnostics, tokens, ...  |  stdin and  |        |                  |          |
-|                             |  stdout     |   snapshots           checks and     |
-| extension or plugin         | <---------> |   (results)           commands       |
-|   goals panel, commands,    |  and agda/* |        ^                  |          |
-|   keys, marks in the text   |  messages   |        +------ Agda's state (one)    |
-+-----------------------------+             +--------------------------------------+
+```mermaid
+flowchart LR
+  subgraph editor[Editor]
+    client["LSP client<br>diagnostics, colours, hovers"]
+    plugin["Extension or plugin<br>goals panel, commands, keys"]
+  end
+  subgraph server["Server (agda-lsp)"]
+    handlers["Request handlers"]
+    snapshots[("Snapshots")]
+    work["Checks and commands"]
+    agda[("Agda's state")]
+  end
+  client <-->|LSP| handlers
+  plugin <-->|"LSP and agda/* messages"| handlers
+  handlers -->|read| snapshots
+  handlers -->|start| work
+  work -->|"store results"| snapshots
+  work <-->|"use, one at a time"| agda
 ```
 
 The server is linked with Agda as a library. It checks the text of each open
@@ -78,6 +86,29 @@ the work.
    if there was an error. The lock is released.
 5. The server publishes the diagnostics and sends `agda/checked`.
 6. Every `?` is replaced by `{! !}` with an edit.
+
+Here a second edit arrives while the check of the first is running:
+
+```mermaid
+sequenceDiagram
+  participant E as Editor
+  participant S as Server
+  participant A as Agda
+  E->>S: textDocument/didChange
+  Note over S: debounce delay
+  S->>A: check the text
+  E->>S: textDocument/didChange
+  S--xA: cancel the check
+  Note over A: state restored
+  Note over S: debounce delay
+  S->>A: check the new text
+  A-->>S: results, copied into a snapshot
+  S->>E: textDocument/publishDiagnostics
+  S->>E: agda/checked
+  opt the text contains ?
+    S->>E: workspace/applyEdit, writing {! !}
+  end
+```
 
 With `checkOn` set to `load`, only *Load* and commands that edit the text start
 a check.

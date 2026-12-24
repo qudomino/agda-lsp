@@ -109,6 +109,12 @@ with the [requests listed in the design](docs/DESIGN.md#the-protocol).
 - There is no input method for Unicode symbols, so you need another extension or
   plugin for that.
 
+## Use of AI
+
+This project was designed and directed by a software engineer with a formal education in
+computer science and extensive experience of building software without AI. The code was
+written largely by AI agents, under their direction.
+
 ## Licence
 
 agda-lsp is under the [MIT licence](LICENSE). The copy of the `lsp` library in

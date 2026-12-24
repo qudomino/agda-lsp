@@ -111,5 +111,5 @@ with the [requests listed in the design](docs/DESIGN.md#the-protocol).
 
 ## Licence
 
-agda-lsp has no licence at present. The copy of the `lsp` library in
+agda-lsp is under the [MIT licence](LICENSE). The copy of the `lsp` library in
 `vendor/lsp` keeps [its own](vendor/lsp/LICENSE).

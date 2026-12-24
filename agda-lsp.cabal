@@ -2,7 +2,8 @@ cabal-version:      3.0
 name:               agda-lsp
 version:            0.1.0.0
 synopsis:           A language server for Agda that type-checks in process
-license:            NONE
+license:            MIT
+license-file:       LICENSE
 author:             Quentin Domino
 build-type:         Simple
 

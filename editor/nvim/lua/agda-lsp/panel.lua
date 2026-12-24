@@ -42,9 +42,23 @@ local function goalDisplay(shown)
   return vim.iter(shown.responses):any(isGoalDisplay) and shown or nil
 end
 
-local function mode(of)
-  local value = of.rewrite or of.computeMode
-  return value and (config.modeLabels[value] or value)
+local function isError(shown)
+  if shown.kind == "Failure" then return true end
+  return vim.iter(shown.responses or {}):any(function(response)
+    return response.kind == "DisplayInfo" and response.info ~= nil and response.info.kind == "Error"
+  end)
+end
+
+local function goalOf(shown)
+  return shown.goal ~= vim.NIL and shown.goal or nil
+end
+
+local function tags(shown)
+  local value = shown.rewrite or shown.computeMode
+  local found = {}
+  if value then table.insert(found, config.modeLabels[value] or value) end
+  if display and display.shown == shown and display.outdated then table.insert(found, "earlier text") end
+  return #found > 0 and table.concat(found, "  ") or nil
 end
 
 local function heading(title, tag)
@@ -90,7 +104,7 @@ local function renderGoal()
   local asked = display and display.bufnr == view.bufnr and goalDisplay(display.shown)
   local shown = asked and asked.goal == goal.goal and asked or goal
   canvas:gap():write("Goal ", "AgdaPanelHeading"):write("?" .. goal.goal, "AgdaPanelHole")
-  local tag = mode(shown)
+  local tag = tags(shown)
   if tag then canvas:write("  " .. tag, "AgdaPanelDim") end
   canvas:fresh()
   if #shown.responses == 0 then canvas:write("Nothing to show.", "AgdaPanelDim") end
@@ -154,7 +168,7 @@ local function renderOutput()
       break
     end
   end
-  heading(title, mode(shown))
+  heading(title, tags(shown))
   if #shown.responses == 0 then canvas:write(shown.edited and "Done." or "Agda had nothing to show.", "AgdaPanelDim") end
   for _, response in ipairs(shown.responses) do renderResponse(response) end
 end
@@ -256,6 +270,7 @@ local function refresh()
     view = { bufnr = bufnr, goals = found, goal = goal }
     local asked = display and goalDisplay(display.shown)
     if asked and (display.bufnr ~= bufnr or not goal or goal.goal ~= asked.goal) then display = nil end
+    if display and display.bufnr == bufnr and isError(display.shown) and goalOf(display.shown) ~= found.current then display = nil end
     render()
   end)
 end
@@ -298,6 +313,27 @@ end
 local function dismiss()
   display = nil
   render()
+end
+
+function M.dismissError()
+  if display and isError(display.shown) then dismiss() end
+end
+
+local followed = {}
+
+local function edited(_, bufnr)
+  if not display or display.bufnr ~= bufnr or display.outdated then return end
+  if isError(display.shown) then display = nil else display.outdated = true end
+  vim.schedule(render)
+end
+
+local function followEdits(bufnr)
+  if followed[bufnr] then return end
+  followed[bufnr] = vim.api.nvim_buf_attach(bufnr, false, {
+    on_lines = edited,
+    on_reload = edited,
+    on_detach = function() followed[bufnr] = nil end,
+  })
 end
 
 local function createBuffer()
@@ -415,7 +451,8 @@ local function showDisplay(params, bufnr)
     shown.responses = vim.tbl_filter(function(response) return not isGoalList(response) end, shown.responses)
     display = #shown.responses > 0 and { bufnr = bufnr, shown = shown } or nil
   else
-    display = { bufnr = bufnr, shown = shown }
+    local outdated = shown.kind == "Responses" and (vim.lsp.util.buf_versions[bufnr] or 0) > shown.version
+    display = { bufnr = bufnr, shown = shown, outdated = outdated }
   end
   render()
 end
@@ -450,6 +487,7 @@ function M.start()
   clients.on("progress", onProgress)
   clients.on("display", showDisplay)
   clients.on("attached", M.refreshSoon)
+  clients.on("attached", followEdits)
   local group = vim.api.nvim_create_augroup("agda-lsp.panel", { clear = true })
   vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
     group = group,

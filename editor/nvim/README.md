@@ -49,7 +49,9 @@ keys of your own, set `keybindings = false` and use `<Cmd>Agda give<CR>`.
 ## The goals panel
 
 The panel shows the goal under the cursor with its context, then the other
-goals, the errors, and the output of the last command. These keys work in it:
+goals, the errors, and the output of the last command. An error of a command
+disappears when you edit the file or move to another goal. Other output stays,
+marked `earlier text` once the file has changed. These keys work in the panel:
 
 | Key | |
 |---|---|

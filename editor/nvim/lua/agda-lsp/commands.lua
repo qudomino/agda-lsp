@@ -46,6 +46,7 @@ local function send(at, params)
       if not vim.list_contains(running, command) then return end
       command.slow = true
       vim.notify(("Agda: running %s; :Agda cancel stops it"):format(command.name))
+      require("agda-lsp.panel").dismissError()
       require("agda-lsp.panel").redraw()
     end))
   end)
@@ -114,6 +115,7 @@ local function run(at, command, args)
   if outcome.err then vim.notify("agda-lsp: " .. outcome.err, vim.log.levels.ERROR) end
   if outcome.cancelled then
     vim.notify(("Agda: %s cancelled"):format(at.name))
+    require("agda-lsp.panel").dismissError()
     require("agda-lsp.panel").refreshSoon()
   end
   if edited then edited(outcome.result ~= nil and outcome.result.edited == true) end
